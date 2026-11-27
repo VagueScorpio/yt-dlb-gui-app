@@ -1,0 +1,1082 @@
+"""Main window for the cross-platform yt-dlp Desktop GUI."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Optional
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from yt_dlp_gui import APP_NAME, __version__
+from yt_dlp_gui.core.command_builder import CommandBuilder, CommandBuilderError
+from yt_dlp_gui.core.config_store import (
+    ConfigStore,
+    ensure_directory,
+    open_folder_in_file_manager,
+)
+from yt_dlp_gui.core.models import (
+    AppSettings,
+    AudioFormat,
+    BrowserCookieSource,
+    DependencyInfo,
+    DownloadOptions,
+    FilenameTemplatePreset,
+    QualityPreset,
+    QueueItem,
+    QueueItemStatus,
+    SponsorBlockMode,
+    VideoContainer,
+)
+from yt_dlp_gui.core.runner import (
+    BatchDownloadManager,
+    DependencyCheckWorker,
+    DownloadTaskWorker,
+    UpdateYtDlpWorker,
+)
+from yt_dlp_gui.ui.theme import get_stylesheet
+from yt_dlp_gui.ui.widgets.advanced_panel import AdvancedOptionsPanel
+from yt_dlp_gui.ui.widgets.batch_panel import BatchQueuePanel
+from yt_dlp_gui.ui.widgets.collapsible_box import CollapsibleBox
+from yt_dlp_gui.ui.widgets.log_drawer import LogConsoleWidget
+from yt_dlp_gui.ui.widgets.path_override_dialog import PathOverrideDialog
+
+
+class MainWindow(QMainWindow):
+    """Primary desktop window assembling single/batch downloads, options, preview, and logs."""
+
+    def __init__(
+        self,
+        config_store: Optional[ConfigStore] = None,
+        *,
+        auto_check_deps: bool = True,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.config_store = config_store or ConfigStore()
+        self.settings: AppSettings = self.config_store.load()
+
+        self.yt_dlp_info = DependencyInfo(name="yt-dlp")
+        self.ffmpeg_info = DependencyInfo(name="ffmpeg")
+
+        self._dep_worker: Optional[DependencyCheckWorker] = None
+        self._update_worker: Optional[UpdateYtDlpWorker] = None
+        self._single_worker: Optional[DownloadTaskWorker] = None
+        self._batch_manager = BatchDownloadManager(parent=self)
+
+        self._last_video_quality: QualityPreset = QualityPreset.P720
+        self._selected_video_container: VideoContainer = VideoContainer.MP4
+        self._selected_audio_format: AudioFormat = AudioFormat.MP3
+        self._social_saved_state: Optional[tuple[QualityPreset, FilenameTemplatePreset, BrowserCookieSource, bool]] = None
+        self._syncing_controls: bool = False
+
+        self.setWindowTitle(f"{APP_NAME} v{__version__}")
+        self.resize(self.settings.window_width, self.settings.window_height)
+        self.setMinimumSize(780, 620)
+
+        self._build_ui()
+        self._connect_batch_signals()
+        self._apply_settings(self.settings)
+        self._apply_theme(self.settings.theme)
+        self._refresh_command_preview()
+
+        if auto_check_deps:
+            QTimer.singleShot(50, self.check_dependencies)
+
+    # ------------------------------------------------------------------
+    # UI Construction
+    # ------------------------------------------------------------------
+    def _build_ui(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        # Scrollable main body
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll_content = QWidget()
+        body = QVBoxLayout(scroll_content)
+        body.setContentsMargins(16, 14, 16, 12)
+        body.setSpacing(12)
+
+        body.addLayout(self._build_header())
+        body.addWidget(self._build_input_tabs())
+        body.addWidget(self._build_destination_card())
+        body.addWidget(self._build_quality_card())
+
+        # Collapsible Advanced Options Drawer
+        self.advanced_panel = AdvancedOptionsPanel()
+        self.advanced_panel.options_changed.connect(self._refresh_command_preview)
+        self.advanced_panel.social_mode_toggled.connect(self._on_social_mode_toggled)
+
+        self.advanced_drawer = CollapsibleBox("Advanced Options", expanded=False)
+        self.advanced_drawer.set_content_widget(self.advanced_panel)
+        body.addWidget(self.advanced_drawer)
+
+        # Collapsible Real-Time Log Drawer
+        self.log_console = LogConsoleWidget()
+        self.log_drawer = CollapsibleBox("Real-Time Log Console", expanded=False)
+        self.log_drawer.set_content_widget(self.log_console)
+        body.addWidget(self.log_drawer)
+
+        body.addStretch(1)
+        scroll.setWidget(scroll_content)
+        outer.addWidget(scroll, 1)
+
+        # Pinned Live Command Preview + Download Action Section
+        outer.addWidget(self._build_action_section())
+
+        # Pinned Footer Status Bar (Dependency badges + Path Override + Update)
+        outer.addWidget(self._build_footer())
+
+    def _build_header(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(10)
+
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
+        title = QLabel(APP_NAME)
+        title.setObjectName("AppTitle")
+        subtitle = QLabel("Cross-platform desktop interface for yt-dlp (Windows 11 & Linux)")
+        subtitle.setObjectName("AppSubtitle")
+        title_col.addWidget(title)
+        title_col.addWidget(subtitle)
+        row.addLayout(title_col)
+
+        row.addStretch(1)
+
+        self.theme_toggle_btn = QPushButton("Light Theme")
+        self.theme_toggle_btn.setToolTip("Switch between Dark and Light appearance")
+        self.theme_toggle_btn.clicked.connect(self._toggle_theme)
+        row.addWidget(self.theme_toggle_btn)
+
+        return row
+
+    def _build_input_tabs(self) -> QTabWidget:
+        self.mode_tabs = QTabWidget()
+
+        # Tab 1: Single URL
+        self._single_tab = QWidget()
+        s_layout = QVBoxLayout(self._single_tab)
+        s_layout.setContentsMargins(14, 12, 14, 12)
+        s_layout.setSpacing(10)
+
+        url_row = QHBoxLayout()
+        url_row.setSpacing(8)
+        self.url_input = QLineEdit()
+        self.url_input.setPlaceholderText(
+            "Paste video or playlist URL (YouTube, Instagram, X, TikTok, etc.)..."
+        )
+        self.url_input.textChanged.connect(self._refresh_command_preview)
+        self.url_input.returnPressed.connect(self.start_single_download)
+        url_row.addWidget(self.url_input, 1)
+
+        self.paste_btn = QPushButton("Paste")
+        self.paste_btn.setToolTip("Paste URL from system clipboard")
+        self.paste_btn.clicked.connect(self._paste_url)
+        url_row.addWidget(self.paste_btn)
+
+        self.clear_url_btn = QPushButton("Clear")
+        self.clear_url_btn.clicked.connect(self.url_input.clear)
+        url_row.addWidget(self.clear_url_btn)
+        s_layout.addLayout(url_row)
+
+        # Single download live progress indicator
+        prog_row = QHBoxLayout()
+        prog_row.setSpacing(10)
+        self.single_progress_bar = QProgressBar()
+        self.single_progress_bar.setRange(0, 100)
+        self.single_progress_bar.setValue(0)
+        self.single_progress_bar.setFormat("Idle")
+        prog_row.addWidget(self.single_progress_bar, 1)
+
+        self.single_status_label = QLabel("Ready")
+        self.single_status_label.setObjectName("MutedLabel")
+        self.single_status_label.setMinimumWidth(160)
+        self.single_status_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        prog_row.addWidget(self.single_status_label)
+        s_layout.addLayout(prog_row)
+
+        self.mode_tabs.addTab(self._single_tab, "Single URL")
+
+        # Tab 2: Batch Queue
+        self.batch_panel = BatchQueuePanel()
+        self.mode_tabs.addTab(self.batch_panel, "Batch Queue")
+
+        self.mode_tabs.currentChanged.connect(self._on_mode_tab_changed)
+        self._on_mode_tab_changed(0)
+
+        return self.mode_tabs
+
+    def _on_mode_tab_changed(self, index: int) -> None:
+        from PySide6.QtWidgets import QSizePolicy
+
+        for i in range(self.mode_tabs.count()):
+            page = self.mode_tabs.widget(i)
+            if page is None:
+                continue
+            if i == index:
+                page.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            else:
+                page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+            page.adjustSize()
+        self.mode_tabs.adjustSize()
+        self.mode_tabs.updateGeometry()
+
+    def _build_destination_card(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("Card")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(10)
+
+        sec = QLabel("Destination & Filename")
+        sec.setObjectName("SectionTitle")
+        layout.addWidget(sec)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(10)
+
+        # Download Folder Picker
+        grid.addWidget(QLabel("Download Folder:"), 0, 0)
+        self.folder_edit = QLineEdit()
+        self.folder_edit.setPlaceholderText("~/Downloads/yt-dlp")
+        self.folder_edit.textChanged.connect(self._refresh_command_preview)
+        grid.addWidget(self.folder_edit, 0, 1)
+
+        self.browse_folder_btn = QPushButton("Browse...")
+        self.browse_folder_btn.clicked.connect(self._browse_folder)
+        grid.addWidget(self.browse_folder_btn, 0, 2)
+
+        self.open_folder_btn = QPushButton("Open Folder")
+        self.open_folder_btn.setToolTip("Open download directory in system file manager")
+        self.open_folder_btn.clicked.connect(self._open_folder)
+        grid.addWidget(self.open_folder_btn, 0, 3)
+
+        # Filename Template Selector
+        grid.addWidget(QLabel("Filename Template:"), 1, 0)
+        self.template_combo = QComboBox()
+        for preset in FilenameTemplatePreset:
+            label = (
+                f"{preset.value}  ({preset.template})"
+                if preset is not FilenameTemplatePreset.CUSTOM
+                else preset.value
+            )
+            self.template_combo.addItem(label, preset.value)
+        self.template_combo.currentIndexChanged.connect(self._on_template_preset_changed)
+        grid.addWidget(self.template_combo, 1, 1, 1, 3)
+
+        # Conditional Custom Template input
+        self.custom_template_label = QLabel("Custom Template:")
+        self.custom_template_edit = QLineEdit("%(title)s.%(ext)s")
+        self.custom_template_edit.setPlaceholderText("e.g. %(uploader)s/%(title)s [%(id)s].%(ext)s")
+        self.custom_template_edit.textChanged.connect(self._refresh_command_preview)
+        grid.addWidget(self.custom_template_label, 2, 0)
+        grid.addWidget(self.custom_template_edit, 2, 1, 1, 3)
+        self.custom_template_label.setVisible(False)
+        self.custom_template_edit.setVisible(False)
+
+        grid.setColumnStretch(1, 1)
+        layout.addLayout(grid)
+        return card
+
+    def _build_quality_card(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("Card")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(10)
+
+        sec = QLabel("Quality, Format & Execution")
+        sec.setObjectName("SectionTitle")
+        layout.addWidget(sec)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(10)
+
+        grid.addWidget(QLabel("Quality / Resolution:"), 0, 0)
+        self.quality_combo = QComboBox()
+        for q in QualityPreset:
+            self.quality_combo.addItem(q.value, q.value)
+        self.quality_combo.currentIndexChanged.connect(self._on_quality_changed)
+        grid.addWidget(self.quality_combo, 0, 1)
+
+        self.format_label = QLabel("Container / Extension:")
+        grid.addWidget(self.format_label, 0, 2)
+        self.format_combo = QComboBox()
+        self._populate_format_combo(audio_mode=False)
+        self.format_combo.currentIndexChanged.connect(self._on_format_changed)
+        grid.addWidget(self.format_combo, 0, 3)
+
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        layout.addLayout(grid)
+
+        toggles_row = QHBoxLayout()
+        toggles_row.setSpacing(20)
+
+        self.audio_extract_cb = QCheckBox("Extract Audio Only")
+        self.audio_extract_cb.setToolTip(
+            "Switches output format selector to Audio Mode (MP3, M4A, FLAC, OPUS, WAV)."
+        )
+        self.audio_extract_cb.toggled.connect(self._on_audio_extract_toggled)
+        toggles_row.addWidget(self.audio_extract_cb)
+
+        self.external_terminal_cb = QCheckBox("Run in External Terminal (Auto-Close on Complete)")
+        self.external_terminal_cb.setToolTip(
+            "Launches yt-dlp in a native OS terminal window that automatically closes on success "
+            "and pauses on error."
+        )
+        self.external_terminal_cb.toggled.connect(self._refresh_command_preview)
+        toggles_row.addWidget(self.external_terminal_cb)
+
+        toggles_row.addStretch(1)
+        layout.addLayout(toggles_row)
+
+        return card
+
+    def _build_action_section(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("FooterBar")
+        layout = QVBoxLayout(bar)
+        layout.setContentsMargins(16, 10, 16, 10)
+        layout.setSpacing(8)
+
+        # Live Command Preview Bar
+        preview_row = QHBoxLayout()
+        preview_row.setSpacing(8)
+
+        preview_lbl = QLabel("Command Preview:")
+        preview_lbl.setObjectName("MutedLabel")
+        preview_row.addWidget(preview_lbl)
+
+        self.command_preview_edit = QLineEdit()
+        self.command_preview_edit.setObjectName("CommandPreview")
+        self.command_preview_edit.setReadOnly(True)
+        self.command_preview_edit.setToolTip("Exact yt-dlp CLI command that will be executed")
+        preview_row.addWidget(self.command_preview_edit, 1)
+
+        self.copy_cmd_btn = QPushButton("Copy")
+        self.copy_cmd_btn.setFixedWidth(78)
+        self.copy_cmd_btn.clicked.connect(self._copy_command_preview)
+        preview_row.addWidget(self.copy_cmd_btn)
+        layout.addLayout(preview_row)
+
+        # Primary Download / Stop Buttons
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+
+        self.show_logs_btn = QPushButton("Toggle Log Drawer")
+        self.show_logs_btn.clicked.connect(
+            lambda: self.log_drawer.set_expanded(not self.log_drawer.is_expanded())
+        )
+        btn_row.addWidget(self.show_logs_btn)
+
+        btn_row.addStretch(1)
+
+        self.stop_single_btn = QPushButton("Stop")
+        self.stop_single_btn.setObjectName("DangerButton")
+        self.stop_single_btn.setEnabled(False)
+        self.stop_single_btn.clicked.connect(self.stop_single_download)
+        btn_row.addWidget(self.stop_single_btn)
+
+        self.download_btn = QPushButton("Download")
+        self.download_btn.setObjectName("PrimaryButton")
+        self.download_btn.setMinimumWidth(160)
+        self.download_btn.clicked.connect(self.start_single_download)
+        btn_row.addWidget(self.download_btn)
+
+        layout.addLayout(btn_row)
+        return bar
+
+    def _build_footer(self) -> QFrame:
+        footer = QFrame()
+        footer.setObjectName("FooterBar")
+        layout = QHBoxLayout(footer)
+        layout.setContentsMargins(16, 7, 16, 7)
+        layout.setSpacing(10)
+
+        self.yt_dlp_badge = QLabel("yt-dlp: Checking...")
+        self.yt_dlp_badge.setProperty("badge", "pending")
+        layout.addWidget(self.yt_dlp_badge)
+
+        self.ffmpeg_badge = QLabel("ffmpeg: Checking...")
+        self.ffmpeg_badge.setProperty("badge", "pending")
+        layout.addWidget(self.ffmpeg_badge)
+
+        layout.addStretch(1)
+
+        self.paths_btn = QPushButton("Paths...")
+        self.paths_btn.setToolTip("Override yt-dlp or ffmpeg binary paths")
+        self.paths_btn.clicked.connect(self._open_path_overrides)
+        layout.addWidget(self.paths_btn)
+
+        self.update_yt_dlp_btn = QPushButton("Update yt-dlp (-U)")
+        self.update_yt_dlp_btn.setToolTip("Run `yt-dlp -U` to update yt-dlp to the latest release")
+        self.update_yt_dlp_btn.clicked.connect(self.run_yt_dlp_update)
+        layout.addWidget(self.update_yt_dlp_btn)
+
+        return footer
+
+    # ------------------------------------------------------------------
+    # State & Options Synchronization
+    # ------------------------------------------------------------------
+    def current_quality(self) -> QualityPreset:
+        try:
+            return QualityPreset(self.quality_combo.currentData())
+        except ValueError:
+            return QualityPreset.P720
+
+    def current_template_preset(self) -> FilenameTemplatePreset:
+        try:
+            return FilenameTemplatePreset(self.template_combo.currentData())
+        except ValueError:
+            return FilenameTemplatePreset.CLEAN_TITLE
+
+    def current_format(self) -> VideoContainer | AudioFormat:
+        val = self.format_combo.currentData()
+        if self.audio_extract_cb.isChecked() or self.current_quality() is QualityPreset.AUDIO_ONLY:
+            try:
+                return AudioFormat(val)
+            except ValueError:
+                return self._selected_audio_format
+        try:
+            return VideoContainer(val)
+        except ValueError:
+            return self._selected_video_container
+
+    def _populate_format_combo(self, *, audio_mode: bool) -> None:
+        self._syncing_controls = True
+        try:
+            self.format_combo.clear()
+            if audio_mode:
+                self.format_label.setText("Audio Format:")
+                for fmt in AudioFormat:
+                    self.format_combo.addItem(fmt.value, fmt.value)
+                idx = self.format_combo.findData(self._selected_audio_format.value)
+                self.format_combo.setCurrentIndex(max(0, idx))
+            else:
+                self.format_label.setText("Container / Extension:")
+                for container in VideoContainer:
+                    self.format_combo.addItem(container.value, container.value)
+                idx = self.format_combo.findData(self._selected_video_container.value)
+                self.format_combo.setCurrentIndex(max(0, idx))
+        finally:
+            self._syncing_controls = False
+
+    def _on_quality_changed(self) -> None:
+        if self._syncing_controls:
+            return
+        quality = self.current_quality()
+        self._syncing_controls = True
+        try:
+            if quality is QualityPreset.AUDIO_ONLY:
+                self.audio_extract_cb.setChecked(True)
+                self._populate_format_combo(audio_mode=True)
+            else:
+                self._last_video_quality = quality
+                if self.audio_extract_cb.isChecked():
+                    # If user explicitly picked a video resolution, return to video mode
+                    self.audio_extract_cb.setChecked(False)
+                    self._populate_format_combo(audio_mode=False)
+        finally:
+            self._syncing_controls = False
+        self._refresh_command_preview()
+
+    def _on_audio_extract_toggled(self, checked: bool) -> None:
+        if self._syncing_controls:
+            return
+        self._syncing_controls = True
+        try:
+            if checked:
+                self._populate_format_combo(audio_mode=True)
+            else:
+                if self.current_quality() is QualityPreset.AUDIO_ONLY:
+                    idx = self.quality_combo.findData(self._last_video_quality.value)
+                    if idx >= 0:
+                        self.quality_combo.setCurrentIndex(idx)
+                self._populate_format_combo(audio_mode=False)
+        finally:
+            self._syncing_controls = False
+        self._refresh_command_preview()
+
+    def _on_format_changed(self) -> None:
+        if self._syncing_controls:
+            return
+        val = self.format_combo.currentData()
+        if self.audio_extract_cb.isChecked() or self.current_quality() is QualityPreset.AUDIO_ONLY:
+            try:
+                self._selected_audio_format = AudioFormat(val)
+            except ValueError:
+                pass
+        else:
+            try:
+                self._selected_video_container = VideoContainer(val)
+            except ValueError:
+                pass
+        self._refresh_command_preview()
+
+    def _on_template_preset_changed(self) -> None:
+        preset = self.current_template_preset()
+        is_custom = preset is FilenameTemplatePreset.CUSTOM
+        self.custom_template_label.setVisible(is_custom)
+        self.custom_template_edit.setVisible(is_custom)
+        self._refresh_command_preview()
+
+    def _on_social_mode_toggled(self, enabled: bool) -> None:
+        if self._syncing_controls:
+            return
+        if enabled:
+            self._social_saved_state = (
+                self.current_quality(),
+                self.current_template_preset(),
+                self.advanced_panel.current_cookie_source(),
+                self.audio_extract_cb.isChecked(),
+            )
+            self._syncing_controls = True
+            try:
+                # Clear strict height cap & ensure video mode for vertical social clips
+                self.audio_extract_cb.setChecked(False)
+                self._populate_format_combo(audio_mode=False)
+                best_idx = self.quality_combo.findData(QualityPreset.BEST.value)
+                if best_idx >= 0:
+                    self.quality_combo.setCurrentIndex(best_idx)
+
+                tmpl_idx = self.template_combo.findData(FilenameTemplatePreset.UPLOADER_TITLE.value)
+                if tmpl_idx >= 0:
+                    self.template_combo.setCurrentIndex(tmpl_idx)
+                self.custom_template_label.setVisible(False)
+                self.custom_template_edit.setVisible(False)
+
+                if self.advanced_panel.current_cookie_source() is BrowserCookieSource.NONE:
+                    self.advanced_panel.set_cookie_source(BrowserCookieSource.FIREFOX)
+            finally:
+                self._syncing_controls = False
+        elif self._social_saved_state is not None:
+            prev_q, prev_tmpl, prev_cookies, prev_audio = self._social_saved_state
+            self._social_saved_state = None
+            self._syncing_controls = True
+            try:
+                q_idx = self.quality_combo.findData(prev_q.value)
+                if q_idx >= 0:
+                    self.quality_combo.setCurrentIndex(q_idx)
+                self.audio_extract_cb.setChecked(prev_audio)
+                self._populate_format_combo(audio_mode=prev_audio or prev_q is QualityPreset.AUDIO_ONLY)
+                t_idx = self.template_combo.findData(prev_tmpl.value)
+                if t_idx >= 0:
+                    self.template_combo.setCurrentIndex(t_idx)
+                is_custom = prev_tmpl is FilenameTemplatePreset.CUSTOM
+                self.custom_template_label.setVisible(is_custom)
+                self.custom_template_edit.setVisible(is_custom)
+                self.advanced_panel.set_cookie_source(prev_cookies)
+            finally:
+                self._syncing_controls = False
+
+        self._refresh_command_preview()
+
+    def build_options(self) -> DownloadOptions:
+        """Collect all current UI control states into a DownloadOptions object."""
+        quality = self.current_quality()
+        template_preset = self.current_template_preset()
+        return DownloadOptions(
+            output_dir=self.folder_edit.text().strip(),
+            filename_preset=template_preset,
+            custom_filename_template=self.custom_template_edit.text().strip(),
+            quality=quality,
+            extract_audio=self.audio_extract_cb.isChecked(),
+            video_container=self._selected_video_container,
+            audio_format=self._selected_audio_format,
+            run_in_external_terminal=self.external_terminal_cb.isChecked(),
+            use_system_config=self.advanced_panel.use_system_config_cb.isChecked(),
+            social_media_mode=self.advanced_panel.social_mode_btn.isChecked(),
+            cookies_browser=self.advanced_panel.current_cookie_source(),
+            embed_subtitles=self.advanced_panel.embed_subs_cb.isChecked(),
+            save_srt_subtitles=self.advanced_panel.save_srt_cb.isChecked(),
+            embed_thumbnail=self.advanced_panel.embed_thumbnail_cb.isChecked(),
+            embed_metadata=self.advanced_panel.embed_metadata_cb.isChecked(),
+            sponsorblock=self.advanced_panel.current_sponsorblock(),
+            clip_start=self.advanced_panel.clip_start_edit.text().strip(),
+            clip_end=self.advanced_panel.clip_end_edit.text().strip(),
+            allow_playlist=self.advanced_panel.allow_playlist_cb.isChecked(),
+            playlist_range=self.advanced_panel.playlist_range_edit.text().strip(),
+            use_download_archive=self.advanced_panel.download_archive_cb.isChecked(),
+            custom_raw_flags=self.advanced_panel.custom_flags_edit.text().strip(),
+        )
+
+    def create_command_builder(self, *, for_preview: bool = False) -> CommandBuilder:
+        if for_preview:
+            yt_path = self.yt_dlp_info.path if self.yt_dlp_info.is_override else "yt-dlp"
+            ff_path = self.ffmpeg_info.path if self.ffmpeg_info.is_override else None
+            return CommandBuilder(yt_dlp_path=yt_path, ffmpeg_path=ff_path)
+        return CommandBuilder(
+            yt_dlp_path=self.yt_dlp_info.path or "yt-dlp",
+            ffmpeg_path=self.ffmpeg_info.path if self.ffmpeg_info.is_override else None,
+        )
+
+    def _refresh_command_preview(self) -> None:
+        options = self.build_options()
+        builder = self.create_command_builder(for_preview=True)
+        preview = builder.format_preview(options, self.url_input.text())
+        self.command_preview_edit.setText(preview)
+        self.command_preview_edit.setCursorPosition(0)
+
+    # ------------------------------------------------------------------
+    # Settings Load / Save & Theme
+    # ------------------------------------------------------------------
+    def _apply_settings(self, s: AppSettings) -> None:
+        self._syncing_controls = True
+        try:
+            self.folder_edit.setText(s.output_dir)
+
+            # Template
+            try:
+                t_preset = FilenameTemplatePreset(s.filename_preset)
+            except ValueError:
+                t_preset = FilenameTemplatePreset.CLEAN_TITLE
+            idx = self.template_combo.findData(t_preset.value)
+            if idx >= 0:
+                self.template_combo.setCurrentIndex(idx)
+            self.custom_template_edit.setText(s.custom_filename_template)
+            is_custom = t_preset is FilenameTemplatePreset.CUSTOM
+            self.custom_template_label.setVisible(is_custom)
+            self.custom_template_edit.setVisible(is_custom)
+
+            # Container & audio format
+            try:
+                self._selected_video_container = VideoContainer(s.video_container)
+            except ValueError:
+                self._selected_video_container = VideoContainer.MP4
+            try:
+                self._selected_audio_format = AudioFormat(s.audio_format)
+            except ValueError:
+                self._selected_audio_format = AudioFormat.MP3
+
+            # Quality & audio toggle
+            try:
+                q_preset = QualityPreset(s.quality)
+            except ValueError:
+                q_preset = QualityPreset.P720
+            q_idx = self.quality_combo.findData(q_preset.value)
+            if q_idx >= 0:
+                self.quality_combo.setCurrentIndex(q_idx)
+            if q_preset is not QualityPreset.AUDIO_ONLY:
+                self._last_video_quality = q_preset
+
+            audio_mode = s.extract_audio or q_preset is QualityPreset.AUDIO_ONLY
+            self.audio_extract_cb.setChecked(audio_mode)
+            self._populate_format_combo(audio_mode=audio_mode)
+
+            self.external_terminal_cb.setChecked(s.run_in_external_terminal)
+
+            # Advanced panel
+            self.advanced_panel.use_system_config_cb.setChecked(s.use_system_config)
+            self.advanced_panel.social_mode_btn.setChecked(s.social_media_mode)
+            try:
+                self.advanced_panel.set_cookie_source(BrowserCookieSource(s.cookies_browser))
+            except ValueError:
+                self.advanced_panel.set_cookie_source(BrowserCookieSource.NONE)
+            self.advanced_panel.embed_subs_cb.setChecked(s.embed_subtitles)
+            self.advanced_panel.save_srt_cb.setChecked(s.save_srt_subtitles)
+            self.advanced_panel.embed_thumbnail_cb.setChecked(s.embed_thumbnail)
+            self.advanced_panel.embed_metadata_cb.setChecked(s.embed_metadata)
+            try:
+                self.advanced_panel.set_sponsorblock(SponsorBlockMode(s.sponsorblock))
+            except ValueError:
+                self.advanced_panel.set_sponsorblock(SponsorBlockMode.OFF)
+            self.advanced_panel.allow_playlist_cb.setChecked(s.allow_playlist)
+            self.advanced_panel.playlist_range_edit.setEnabled(s.allow_playlist)
+            self.advanced_panel.download_archive_cb.setChecked(s.use_download_archive)
+            self.advanced_panel.custom_flags_edit.setText(s.custom_raw_flags)
+
+            self.batch_panel.concurrency_spin.setValue(max(1, min(3, s.batch_concurrency)))
+        finally:
+            self._syncing_controls = False
+
+    def collect_settings(self) -> AppSettings:
+        opts = self.build_options()
+        return AppSettings(
+            output_dir=opts.output_dir,
+            filename_preset=opts.filename_preset.value,
+            custom_filename_template=opts.custom_filename_template,
+            quality=opts.quality.value,
+            extract_audio=opts.extract_audio,
+            video_container=opts.video_container.value,
+            audio_format=opts.audio_format.value,
+            run_in_external_terminal=opts.run_in_external_terminal,
+            use_system_config=opts.use_system_config,
+            social_media_mode=opts.social_media_mode,
+            cookies_browser=opts.cookies_browser.value,
+            embed_subtitles=opts.embed_subtitles,
+            save_srt_subtitles=opts.save_srt_subtitles,
+            embed_thumbnail=opts.embed_thumbnail,
+            embed_metadata=opts.embed_metadata,
+            sponsorblock=opts.sponsorblock.value,
+            allow_playlist=opts.allow_playlist,
+            use_download_archive=opts.use_download_archive,
+            custom_raw_flags=opts.custom_raw_flags,
+            batch_concurrency=self.batch_panel.concurrency_spin.value(),
+            yt_dlp_path_override=self.settings.yt_dlp_path_override,
+            ffmpeg_path_override=self.settings.ffmpeg_path_override,
+            theme=self.settings.theme,
+            window_width=self.width(),
+            window_height=self.height(),
+        )
+
+    def _apply_theme(self, theme: str) -> None:
+        self.settings.theme = theme
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(get_stylesheet(theme))
+        self.theme_toggle_btn.setText("Light Theme" if theme == "dark" else "Dark Theme")
+
+    def _toggle_theme(self) -> None:
+        next_theme = "light" if self.settings.theme == "dark" else "dark"
+        self._apply_theme(next_theme)
+
+    # ------------------------------------------------------------------
+    # Quick Actions
+    # ------------------------------------------------------------------
+    def _paste_url(self) -> None:
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            text = clipboard.text().strip()
+            if text:
+                self.url_input.setText(text)
+
+    def _browse_folder(self) -> None:
+        current = self.folder_edit.text().strip()
+        selected = QFileDialog.getExistingDirectory(
+            self,
+            "Select Download Folder",
+            current,
+        )
+        if selected:
+            self.folder_edit.setText(selected)
+
+    def _open_folder(self) -> None:
+        folder = self.folder_edit.text().strip()
+        if not folder:
+            QMessageBox.warning(self, "No Folder Selected", "Please choose a download folder first.")
+            return
+        try:
+            open_folder_in_file_manager(folder)
+        except OSError as exc:
+            QMessageBox.warning(self, "Cannot Open Folder", f"Failed to open folder:\n{exc}")
+
+    def _copy_command_preview(self) -> None:
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(self.command_preview_edit.text())
+            self.copy_cmd_btn.setText("Copied!")
+            QTimer.singleShot(1400, lambda: self.copy_cmd_btn.setText("Copy"))
+
+    # ------------------------------------------------------------------
+    # Dependency Discovery & Updater
+    # ------------------------------------------------------------------
+    def check_dependencies(self) -> None:
+        if self._dep_worker is not None and self._dep_worker.isRunning():
+            return
+        self._set_badge(self.yt_dlp_badge, "yt-dlp: Checking...", "pending")
+        self._set_badge(self.ffmpeg_badge, "ffmpeg: Checking...", "pending")
+
+        self._dep_worker = DependencyCheckWorker(
+            yt_dlp_override=self.settings.yt_dlp_path_override,
+            ffmpeg_override=self.settings.ffmpeg_path_override,
+            parent=self,
+        )
+        self._dep_worker.check_complete.connect(self._on_dependencies_checked)
+        self._dep_worker.start()
+
+    def _on_dependencies_checked(
+        self, yt_info: DependencyInfo, ff_info: DependencyInfo
+    ) -> None:
+        self.yt_dlp_info = yt_info
+        self.ffmpeg_info = ff_info
+
+        if yt_info.found:
+            ver = f"v{yt_info.version}" if yt_info.version else "Ready"
+            self._set_badge(
+                self.yt_dlp_badge,
+                f"yt-dlp: {ver}",
+                "ok",
+                tooltip=f"Path: {yt_info.path}",
+            )
+            self.update_yt_dlp_btn.setEnabled(True)
+        else:
+            self._set_badge(
+                self.yt_dlp_badge,
+                "yt-dlp: Not Found",
+                "err",
+                tooltip="yt-dlp was not found in PATH or common locations. Click 'Paths...' to specify it.",
+            )
+            self.update_yt_dlp_btn.setEnabled(False)
+
+        if ff_info.found:
+            tip = f"Path: {ff_info.path}"
+            if ff_info.version:
+                tip += f"\nVersion: {ff_info.version}"
+            self._set_badge(self.ffmpeg_badge, "ffmpeg: Ready", "ok", tooltip=tip)
+        else:
+            self._set_badge(
+                self.ffmpeg_badge,
+                "ffmpeg: Missing",
+                "warn",
+                tooltip="ffmpeg is required for merging streams, audio extraction, and thumbnails. Click 'Paths...' to specify it.",
+            )
+
+        self._refresh_command_preview()
+
+    @staticmethod
+    def _set_badge(label: QLabel, text: str, state: str, tooltip: str = "") -> None:
+        label.setText(text)
+        label.setProperty("badge", state)
+        if tooltip:
+            label.setToolTip(tooltip)
+        label.style().unpolish(label)
+        label.style().polish(label)
+
+    def _open_path_overrides(self) -> None:
+        dlg = PathOverrideDialog(
+            yt_dlp_override=self.settings.yt_dlp_path_override,
+            ffmpeg_override=self.settings.ffmpeg_path_override,
+            detected_yt_dlp=self.yt_dlp_info.path,
+            detected_ffmpeg=self.ffmpeg_info.path,
+            parent=self,
+        )
+        if dlg.exec():
+            self.settings.yt_dlp_path_override = dlg.yt_dlp_override
+            self.settings.ffmpeg_path_override = dlg.ffmpeg_override
+            self.config_store.save(self.collect_settings())
+            self.check_dependencies()
+
+    def run_yt_dlp_update(self) -> None:
+        if not self.yt_dlp_info.found or not self.yt_dlp_info.path:
+            QMessageBox.warning(
+                self, "yt-dlp Not Found", "Configure a valid yt-dlp path before updating."
+            )
+            return
+        if self._update_worker is not None and self._update_worker.isRunning():
+            return
+        self.log_drawer.set_expanded(True)
+        self.update_yt_dlp_btn.setEnabled(False)
+        self.update_yt_dlp_btn.setText("Updating...")
+        self._update_worker = UpdateYtDlpWorker(self.yt_dlp_info.path, parent=self)
+        self._update_worker.log_line.connect(self.log_console.append_line)
+        self._update_worker.update_complete.connect(self._on_update_complete)
+        self._update_worker.start()
+
+    def _on_update_complete(self, success: bool, message: str) -> None:
+        self.update_yt_dlp_btn.setEnabled(True)
+        self.update_yt_dlp_btn.setText("Update yt-dlp (-U)")
+        self.log_console.append_line(f"[update] {'Success' if success else 'Notice'}: {message}")
+        self.check_dependencies()
+
+    # ------------------------------------------------------------------
+    # Single Download Execution
+    # ------------------------------------------------------------------
+    def _ensure_yt_dlp_ready(self) -> bool:
+        if not self.yt_dlp_info.found:
+            QMessageBox.warning(
+                self,
+                "yt-dlp Not Found",
+                "yt-dlp could not be detected on this system.\n\n"
+                "Install yt-dlp or click 'Paths...' in the footer to point to the yt-dlp binary.",
+            )
+            return False
+        return True
+
+    def start_single_download(self) -> None:
+        if self.mode_tabs.currentWidget() is self.batch_panel:
+            # If user hits primary Download button while on Batch tab, start batch queue
+            self.batch_panel._on_start_clicked()
+            return
+
+        if self._single_worker is not None and self._single_worker.isRunning():
+            return
+
+        url = self.url_input.text().strip()
+        if not url:
+            QMessageBox.information(self, "Enter URL", "Please paste a video or playlist URL first.")
+            self.url_input.setFocus()
+            return
+
+        if not self._ensure_yt_dlp_ready():
+            return
+
+        options = self.build_options()
+        if options.output_dir:
+            try:
+                ensure_directory(options.output_dir)
+            except OSError as exc:
+                QMessageBox.warning(
+                    self, "Invalid Download Folder", f"Could not create folder:\n{exc}"
+                )
+                return
+
+        builder = self.create_command_builder(for_preview=False)
+        try:
+            cmd = builder.build(
+                options,
+                url,
+                for_internal_runner=not options.run_in_external_terminal,
+            )
+        except CommandBuilderError as exc:
+            QMessageBox.warning(self, "Invalid Options", str(exc))
+            return
+
+        if not options.run_in_external_terminal:
+            self.log_drawer.set_expanded(True)
+
+        self.log_console.append_line(f"--- Starting download: {url} ---")
+        self.single_progress_bar.setValue(0)
+        self.single_progress_bar.setFormat("Starting...")
+        self.single_status_label.setText("Downloading...")
+        self.download_btn.setEnabled(False)
+        self.stop_single_btn.setEnabled(True)
+
+        task_id = uuid.uuid4().hex[:8]
+        self._single_worker = DownloadTaskWorker(
+            task_id,
+            cmd,
+            external_terminal=options.run_in_external_terminal,
+            output_dir=options.output_dir or None,
+            parent=self,
+        )
+        self._single_worker.log_line.connect(lambda _tid, line: self.log_console.append_line(line))
+        self._single_worker.progress_updated.connect(self._on_single_progress)
+        self._single_worker.title_detected.connect(self._on_single_title)
+        self._single_worker.task_finished.connect(self._on_single_finished)
+        self._single_worker.start()
+
+    def stop_single_download(self) -> None:
+        if self._single_worker is not None and self._single_worker.isRunning():
+            self.single_status_label.setText("Stopping...")
+            self.stop_single_btn.setEnabled(False)
+            self._single_worker.cancel()
+
+    def _on_single_progress(self, _task_id: str, percent: float, detail: str) -> None:
+        if percent >= 0:
+            self.single_progress_bar.setValue(int(round(percent)))
+            self.single_progress_bar.setFormat(f"{percent:.1f}%")
+        if detail:
+            self.single_status_label.setText(detail[:48])
+            self.single_status_label.setToolTip(detail)
+
+    def _on_single_title(self, _task_id: str, title: str) -> None:
+        self.single_status_label.setText(title[:48])
+        self.single_status_label.setToolTip(title)
+
+    def _on_single_finished(
+        self, _task_id: str, exit_code: int, cancelled: bool, error_msg: str
+    ) -> None:
+        self.download_btn.setEnabled(True)
+        self.stop_single_btn.setEnabled(False)
+        if cancelled:
+            self.single_progress_bar.setFormat("Stopped")
+            self.single_status_label.setText("Stopped by user")
+            self.log_console.append_line("--- Download stopped by user ---")
+        elif exit_code == 0:
+            self.single_progress_bar.setValue(100)
+            self.single_progress_bar.setFormat("100% - Complete")
+            self.single_status_label.setText("Download complete")
+            self.log_console.append_line("--- Download completed successfully ---")
+        else:
+            self.single_progress_bar.setFormat("Failed")
+            self.single_status_label.setText(error_msg[:48] or f"Error (code {exit_code})")
+            self.log_console.append_line(f"--- Download failed: {error_msg} ---")
+
+    # ------------------------------------------------------------------
+    # Batch Queue Execution
+    # ------------------------------------------------------------------
+    def _connect_batch_signals(self) -> None:
+        self.batch_panel.start_queue_requested.connect(self._start_batch_queue)
+        self.batch_panel.stop_queue_requested.connect(self._batch_manager.stop_all)
+
+        self._batch_manager.item_status_changed.connect(self.batch_panel.update_item_status)
+        self._batch_manager.item_progress_changed.connect(self.batch_panel.update_item_progress)
+        self._batch_manager.item_title_changed.connect(self.batch_panel.update_item_title)
+        self._batch_manager.log_line.connect(self.log_console.append_line)
+        self._batch_manager.queue_started.connect(self._on_batch_started)
+        self._batch_manager.queue_finished.connect(self._on_batch_finished)
+
+    def _start_batch_queue(self, items: list[QueueItem], concurrency: int) -> None:
+        if not self._ensure_yt_dlp_ready():
+            return
+        options = self.build_options()
+        if options.output_dir:
+            try:
+                ensure_directory(options.output_dir)
+            except OSError as exc:
+                QMessageBox.warning(
+                    self, "Invalid Download Folder", f"Could not create folder:\n{exc}"
+                )
+                return
+
+        # Validate options once before starting batch
+        builder = self.create_command_builder(for_preview=False)
+        try:
+            builder.build(options, items[0].url)
+        except CommandBuilderError as exc:
+            QMessageBox.warning(self, "Invalid Options", str(exc))
+            return
+
+        if not options.run_in_external_terminal:
+            self.log_drawer.set_expanded(True)
+
+        self._batch_manager.start(items, options, builder, max_concurrency=concurrency)
+
+    def _on_batch_started(self) -> None:
+        self.batch_panel.set_running(True)
+        self.log_console.append_line("=== Batch queue started ===")
+
+    def _on_batch_finished(self, completed: int, failed: int, stopped: int) -> None:
+        self.batch_panel.set_running(False)
+        self.log_console.append_line(
+            f"=== Batch queue finished: {completed} completed, {failed} failed, {stopped} stopped ==="
+        )
+
+    # ------------------------------------------------------------------
+    # Clean Shutdown
+    # ------------------------------------------------------------------
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self.config_store.save(self.collect_settings())
+
+        if self._single_worker is not None and self._single_worker.isRunning():
+            self._single_worker.cancel()
+            self._single_worker.wait(3000)
+
+        if self._batch_manager.is_running:
+            self._batch_manager.stop_all()
+        self._batch_manager.wait_all(3000)
+
+        if self._dep_worker is not None and self._dep_worker.isRunning():
+            self._dep_worker.wait(2000)
+
+        if self._update_worker is not None and self._update_worker.isRunning():
+            self._update_worker.wait(2000)
+
+        super().closeEvent(event)
