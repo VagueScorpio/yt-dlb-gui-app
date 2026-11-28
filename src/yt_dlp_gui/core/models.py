@@ -174,6 +174,11 @@ class DependencyInfo:
     def found(self) -> bool:
         return bool(self.path)
 
+    @property
+    def explicit_path(self) -> str | None:
+        """Return resolved path only when overridden or discovered outside system PATH."""
+        return self.path if self.path and (self.is_override or not self.in_path) else None
+
 
 @dataclass
 class QueueItem:

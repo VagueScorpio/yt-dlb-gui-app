@@ -276,16 +276,20 @@ class MainWindow(QMainWindow):
         if hasattr(self, "command_preview_edit"):
             self._refresh_command_preview()
 
-    def _build_destination_card(self) -> QFrame:
+    @staticmethod
+    def _make_card(title: str) -> tuple[QFrame, QVBoxLayout]:
         card = QFrame()
         card.setObjectName("Card")
         layout = QVBoxLayout(card)
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(10)
-
-        sec = QLabel("DESTINATION & FILENAME")
+        sec = QLabel(title)
         sec.setObjectName("SectionTitle")
         layout.addWidget(sec)
+        return card, layout
+
+    def _build_destination_card(self) -> QFrame:
+        card, layout = self._make_card("DESTINATION & FILENAME")
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
@@ -335,15 +339,7 @@ class MainWindow(QMainWindow):
         return card
 
     def _build_quality_card(self) -> QFrame:
-        card = QFrame()
-        card.setObjectName("Card")
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(10)
-
-        sec = QLabel("QUALITY, FORMAT & EXECUTION")
-        sec.setObjectName("SectionTitle")
-        layout.addWidget(sec)
+        card, layout = self._make_card("QUALITY, FORMAT & EXECUTION")
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
@@ -643,27 +639,11 @@ class MainWindow(QMainWindow):
             custom_raw_flags=self.advanced_panel.custom_flags_edit.text().strip(),
         )
 
-    def _effective_ffmpeg_arg(self) -> str | None:
-        """Return explicit --ffmpeg-location path whenever overridden or found outside PATH."""
-        if not self.ffmpeg_info.path:
-            return None
-        if self.ffmpeg_info.is_override or not self.ffmpeg_info.in_path:
-            return self.ffmpeg_info.path
-        return None
-
     def create_command_builder(self, *, for_preview: bool = False) -> CommandBuilder:
-        ff_path = self._effective_ffmpeg_arg()
-        if for_preview:
-            yt_path = (
-                self.yt_dlp_info.path
-                if (self.yt_dlp_info.path and (self.yt_dlp_info.is_override or not self.yt_dlp_info.in_path))
-                else "yt-dlp"
-            )
-            return CommandBuilder(yt_dlp_path=yt_path, ffmpeg_path=ff_path)
-        return CommandBuilder(
-            yt_dlp_path=self.yt_dlp_info.path or "yt-dlp",
-            ffmpeg_path=ff_path,
-        )
+        yt_path = (
+            self.yt_dlp_info.explicit_path if for_preview else self.yt_dlp_info.path
+        ) or "yt-dlp"
+        return CommandBuilder(yt_dlp_path=yt_path, ffmpeg_path=self.ffmpeg_info.explicit_path)
 
     def _refresh_command_preview(self) -> None:
         if self._sync_depth > 0:
@@ -742,16 +722,7 @@ class MainWindow(QMainWindow):
 
     def collect_settings(self) -> AppSettings:
         opts = self.build_options()
-        saved_q = ""
-        saved_tmpl = ""
-        saved_cookies = ""
-        saved_audio = False
-        if self._social_saved_state is not None:
-            pq, pt, pc, pa = self._social_saved_state
-            saved_q = pq.value
-            saved_tmpl = pt.value
-            saved_cookies = pc.value
-            saved_audio = pa
+        saved = self._social_saved_state
         return AppSettings(
             output_dir=opts.output_dir,
             filename_preset=opts.filename_preset.value,
@@ -778,10 +749,10 @@ class MainWindow(QMainWindow):
             theme=self.settings.theme,
             window_width=self.width(),
             window_height=self.height(),
-            social_saved_quality=saved_q,
-            social_saved_filename_preset=saved_tmpl,
-            social_saved_cookies_browser=saved_cookies,
-            social_saved_extract_audio=saved_audio,
+            social_saved_quality=saved[0].value if saved else "",
+            social_saved_filename_preset=saved[1].value if saved else "",
+            social_saved_cookies_browser=saved[2].value if saved else "",
+            social_saved_extract_audio=saved[3] if saved else False,
         )
 
     def _apply_theme(self, theme: str) -> None:
@@ -1152,23 +1123,21 @@ class MainWindow(QMainWindow):
 
         self._copy_reset_timer.stop()
 
-        if self._single_worker is not None and self._single_worker.isRunning():
-            self._single_worker.cancel()
-            self._single_worker.wait(5000)
-
         if self._batch_manager.is_running:
             self._batch_manager.stop_all()
+
+        for worker in (self._single_worker, self._update_worker):
+            if worker is not None and worker.isRunning():
+                worker.cancel()
+                worker.wait(5000)
+
         self._batch_manager.wait_all(5000)
 
-        if self._update_worker is not None and self._update_worker.isRunning():
-            self._update_worker.cancel()
-            self._update_worker.wait(5000)
-
-        if self._dep_worker is not None and self._dep_worker.isRunning():
-            self._dep_worker.wait(5000)
-
-        for thread in list(self._finishing_threads):
-            if thread.isRunning():
-                thread.wait(3000)
+        for thread, timeout in (
+            (self._dep_worker, 5000),
+            *((t, 3000) for t in list(self._finishing_threads)),
+        ):
+            if thread is not None and thread.isRunning():
+                thread.wait(timeout)
 
         super().closeEvent(event)
