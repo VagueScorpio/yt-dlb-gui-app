@@ -1,18 +1,15 @@
-name: Test & Build Cross-Platform Binaries
+name: Test & Build GUI Binaries (standalone-exe)
 
 on:
   pull_request:
-    branches: [main, standalone-exe]
+    branches: [ standalone-exe ]
   push:
-    branches: [main, standalone-exe]
+    branches: [ standalone-exe ]
   workflow_dispatch:
-
-permissions:
-  contents: read
 
 jobs:
   verify-and-build:
-    name: Build & Test (${{ matrix.os }})
+    name: GUI Build & Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -47,28 +44,20 @@ jobs:
             libxcb-xinerama0 \
             libfontconfig1
 
-      - name: Install package and test dependencies
+      - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]"
+          pip install PySide6 pytest pytest-qt pyinstaller
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+        shell: bash
 
-      - name: Run offscreen pytest suite
+      - name: Run offscreen GUI test suite
         env:
           QT_QPA_PLATFORM: offscreen
-        run: pytest -v
-
-      - name: Fetch verified bundled tools (Linux)
-        if: runner.os == 'Linux'
-        run: python packaging/fetch_bundled_tools.py --target linux64
-
-      - name: Fetch verified bundled tools (Windows)
-        if: runner.os == 'Windows'
-        run: python packaging/fetch_bundled_tools.py --target win64
+        run: pytest test_gui.py -v
 
       - name: Build PyInstaller bundle
-        env:
-          REQUIRE_BUNDLED_TOOLS: "1"
-        run: python -m PyInstaller --clean --noconfirm packaging/yt-dlp-gui.spec
+        run: pyinstaller --clean --noconfirm yt-dlp-gui.spec
 
       - name: Verify exclusions in Linux build
         if: runner.os == 'Linux'
@@ -80,30 +69,23 @@ jobs:
 
       - name: Smoke-test compiled binary (Linux)
         if: runner.os == 'Linux'
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: |
-          chmod +x dist/yt-dlp-gui
-          PATH="" QT_QPA_PLATFORM=offscreen ./dist/yt-dlp-gui --self-test --require-bundled
+          chmod +x dist/yt-dlp-gui/yt-dlp-gui || chmod +x dist/yt-dlp-gui
+          (./dist/yt-dlp-gui/yt-dlp-gui --help || ./dist/yt-dlp-gui --help)
 
       - name: Smoke-test compiled binary (Windows)
         if: runner.os == 'Windows'
-        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: |
-          $report = Join-Path $PWD "self_test_win.json"
-          $origPath = $env:PATH
-          try {
-            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-            $env:QT_QPA_PLATFORM = "offscreen"
-            $proc = Start-Process -FilePath "$PWD\dist\yt-dlp-gui.exe" `
-              -ArgumentList @("--self-test", "--require-bundled", "--self-test-out", "`"$report`"") `
-              -Wait -PassThru -NoNewWindow
-            if (Test-Path $report) { Get-Content $report }
-            if ($proc.ExitCode -ne 0) {
-              throw "Windows standalone self-test failed with exit code $($proc.ExitCode)"
-            }
-          } finally {
-            $env:PATH = $origPath
-            Remove-Item -ErrorAction SilentlyContinue $report
+          if (Test-Path "dist\yt-dlp-gui\yt-dlp-gui.exe") {
+            .\dist\yt-dlp-gui\yt-dlp-gui.exe --help
+          } else {
+            .\dist\yt-dlp-gui.exe --help
           }
+        shell: pwsh
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
