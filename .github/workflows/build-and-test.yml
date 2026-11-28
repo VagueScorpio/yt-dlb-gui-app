@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: "Release tag name (e.g. v1.0.3-standalone)"
+        description: "Release tag name (e.g. v1.0.4-standalone)"
         type: string
         default: ""
 
