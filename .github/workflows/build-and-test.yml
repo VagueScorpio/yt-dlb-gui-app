@@ -1,21 +1,35 @@
-name: Test & Build GUI Binaries (standalone-exe)
+name: Build & Test Standalone Executables (standalone-exe)
 
 on:
-  pull_request:
-    branches: [ standalone-exe ]
   push:
     branches: [ standalone-exe ]
+    tags:
+      - "v*-standalone"
+      - "standalone-*"
+  pull_request:
+    branches: [ standalone-exe ]
   workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Publish a GitHub Release with the built executables"
+        type: boolean
+        default: false
+      release_tag:
+        description: "Release tag name (e.g. v1.0.1-standalone)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
 
 jobs:
-  verify-and-build:
-    name: GUI Build & Test (${{ matrix.os }})
+  test:
+    name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,72 +38,208 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: "pip"
 
-      - name: Install Linux headless Qt dependencies
+      - name: Install Linux Qt headless system libraries
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            libgl1 \
-            libegl1 \
-            libxkbcommon-x11-0 \
-            libdbus-1-3 \
-            libxcb-cursor0 \
-            libxcb-icccm4 \
-            libxcb-image0 \
-            libxcb-keysyms1 \
-            libxcb-randr0 \
-            libxcb-render-util0 \
-            libxcb-xinerama0 \
-            libfontconfig1
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3
 
-      - name: Install Python dependencies
+      - name: Install package and test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install PySide6 pytest pytest-qt pyinstaller
-          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-        shell: bash
+          python -m pip install -e ".[dev]"
 
-      - name: Run offscreen GUI test suite
+      - name: Run pytest suite
         env:
           QT_QPA_PLATFORM: offscreen
-        run: pytest test_gui.py -v
+        run: pytest -v
 
-      - name: Build PyInstaller bundle
-        run: pyinstaller --clean --noconfirm yt-dlp-gui.spec
+  build-windows:
+    name: Build Windows 11 Standalone (.exe)
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Verify exclusions in Linux build
-        if: runner.os == 'Linux'
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "pyinstaller>=6.6.0"
+
+      - name: Fetch official Windows yt-dlp, ffmpeg, and ffprobe
+        run: python packaging/fetch_bundled_tools.py --target win64
+
+      - name: Build self-contained Windows .exe
+        env:
+          REQUIRE_BUNDLED_TOOLS: "1"
+        run: python -m PyInstaller --clean --noconfirm packaging/yt-dlp-gui.spec
+
+      - name: Smoke-test standalone .exe with stripped PATH (zero Python/tools on PATH)
+        shell: pwsh
+        run: |
+          $report = Join-Path $PWD "self_test_win.json"
+          $origPath = $env:PATH
+          try {
+            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+            $env:QT_QPA_PLATFORM = "offscreen"
+            $proc = Start-Process -FilePath "$PWD\dist\yt-dlp-gui.exe" `
+              -ArgumentList @("--self-test", "--require-bundled", "--self-test-out", "`"$report`"") `
+              -Wait -PassThru -NoNewWindow
+            if (Test-Path $report) { Get-Content $report }
+            if ($proc.ExitCode -ne 0) {
+              throw "Windows standalone self-test failed with exit code $($proc.ExitCode)"
+            }
+          } finally {
+            $env:PATH = $origPath
+          }
+
+      - name: Prepare release asset and SHA-256 checksum
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $dest = "release-assets/yt-dlp-gui-windows-x64.exe"
+          Copy-Item "dist/yt-dlp-gui.exe" $dest
+          $hash = (Get-FileHash $dest -Algorithm SHA256).Hash.ToLower()
+          "$hash  yt-dlp-gui-windows-x64.exe" | Out-File -Encoding ascii "$dest.sha256"
+          Get-Item $dest | Select-Object Name, Length
+
+      - name: Upload Windows standalone executable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yt-dlp-gui-windows-x64
+          path: |
+            release-assets/yt-dlp-gui-windows-x64.exe
+            release-assets/yt-dlp-gui-windows-x64.exe.sha256
+
+  build-linux:
+    name: Build Linux Standalone Binary
+    needs: test
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Linux Qt system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "pyinstaller>=6.6.0"
+
+      - name: Fetch official Linux standalone yt-dlp, ffmpeg, and ffprobe
+        run: python packaging/fetch_bundled_tools.py --target linux64
+
+      - name: Build self-contained Linux executable
+        env:
+          REQUIRE_BUNDLED_TOOLS: "1"
+        run: python -m PyInstaller --clean --noconfirm packaging/yt-dlp-gui.spec
+
+      - name: Verify excluded Qt modules are absent from dist
         run: |
           if find dist/ -iname "*webengine*" -o -iname "*qt3d*" | grep -q .; then
             echo "Error: Excluded Qt modules found in dist/!"
             exit 1
           fi
 
-      - name: Smoke-test compiled binary (Linux)
-        if: runner.os == 'Linux'
-        env:
-          QT_QPA_PLATFORM: offscreen
+      - name: Smoke-test standalone Linux binary with empty PATH (zero Python/tools on PATH)
         run: |
-          chmod +x dist/yt-dlp-gui/yt-dlp-gui || chmod +x dist/yt-dlp-gui
-          (./dist/yt-dlp-gui/yt-dlp-gui --help || ./dist/yt-dlp-gui --help)
+          chmod +x dist/yt-dlp-gui
+          PATH="" QT_QPA_PLATFORM=offscreen ./dist/yt-dlp-gui --self-test --require-bundled
 
-      - name: Smoke-test compiled binary (Windows)
-        if: runner.os == 'Windows'
-        env:
-          QT_QPA_PLATFORM: offscreen
+      - name: Prepare release asset and SHA-256 checksum
         run: |
-          if (Test-Path "dist\yt-dlp-gui\yt-dlp-gui.exe") {
-            .\dist\yt-dlp-gui\yt-dlp-gui.exe --help
-          } else {
-            .\dist\yt-dlp-gui.exe --help
-          }
-        shell: pwsh
+          mkdir -p release-assets
+          cp dist/yt-dlp-gui release-assets/yt-dlp-gui-linux-x64
+          chmod +x release-assets/yt-dlp-gui-linux-x64
+          (cd release-assets && sha256sum yt-dlp-gui-linux-x64 > yt-dlp-gui-linux-x64.sha256)
+          ls -lh release-assets/
 
-      - name: Upload build artifacts
+      - name: Upload Linux standalone binary artifact
         uses: actions/upload-artifact@v4
         with:
-          name: yt-dlp-gui-${{ runner.os }}
-          path: dist/
-          retention-days: 7
+          name: yt-dlp-gui-linux-x64
+          path: |
+            release-assets/yt-dlp-gui-linux-x64
+            release-assets/yt-dlp-gui-linux-x64.sha256
+
+  release:
+    name: Publish Standalone GitHub Release
+    needs: [build-windows, build-linux]
+    permissions:
+      contents: write
+    if: >-
+      startsWith(github.ref, 'refs/tags/') ||
+      (github.event_name == 'workflow_dispatch' && inputs.create_release)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (for license & notice files)
+        uses: actions/checkout@v4
+
+      - name: Download all standalone artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Stage license and third-party notice files for release
+        run: |
+          cp LICENSE release-artifacts/LICENSE
+          cp packaging/THIRD_PARTY_NOTICES.txt release-artifacts/THIRD_PARTY_NOTICES.txt
+          cp packaging/licenses/GPL-3.0.txt release-artifacts/GPL-3.0.txt
+          cp packaging/licenses/LGPL-3.0.txt release-artifacts/LGPL-3.0.txt
+
+      - name: Determine release tag
+        id: tag
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+          else
+            TAG_NAME="${INPUT_RELEASE_TAG}"
+          fi
+          if [[ ! "$TAG_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid release tag: $TAG_NAME" >&2
+            exit 1
+          fi
+          echo "name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.name }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          ls -lh release-artifacts/
+          NOTES="Self-contained standalone executables bundling Python, PySide6 (Qt6), yt-dlp, and GPL-3.0 FFmpeg/ffprobe. No Python or external tools required. Linux x64 built against Ubuntu 22.04 (glibc 2.35+). See attached THIRD_PARTY_NOTICES.txt, GPL-3.0.txt, LGPL-3.0.txt, and LICENSE (also viewable inside the app via About / Licenses)."
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-artifacts/* --repo "$GH_REPO" --clobber
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            gh release create "$TAG" release-artifacts/* \
+              --repo "$GH_REPO" \
+              --verify-tag \
+              --title "${TAG} — Self-Contained Standalone Executables" \
+              --notes "$NOTES"
+          else
+            gh release create "$TAG" release-artifacts/* \
+              --repo "$GH_REPO" \
+              --target "$TARGET_SHA" \
+              --title "${TAG} — Self-Contained Standalone Executables" \
+              --notes "$NOTES"
+          fi
