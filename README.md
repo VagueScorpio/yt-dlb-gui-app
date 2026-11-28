@@ -25,7 +25,7 @@ A clean, responsive, cross-platform desktop GUI for [`yt-dlp`](https://github.co
 - **Execution & Live Visibility**
   - **Live Command Preview** bar with one-click **Copy** directly above the **Download** button.
   - Collapsible **Real-Time Log Console** drawer streaming `yt-dlp` stdout/stderr.
-  - Optional **Run in External Terminal (Auto-Close on Complete)** mode supporting Linux terminal emulators (`gnome-terminal`, `xfce4-terminal`, `mate-terminal`, `konsole`, `kitty`, `alacritty`, `x-terminal-emulator`) and Windows (`wt.exe` / `cmd.exe`) with auto-close on exit `0` and pause on error.
+  - Optional **Run in External Terminal (Auto-Close on Complete)** mode supporting Linux terminal emulators (`gnome-terminal`, `xfce4-terminal`, `mate-terminal`, `konsole`, `kitty`, `alacritty`, `x-terminal-emulator`) and Windows (`pwsh.exe` / `powershell.exe`, with `cmd.exe` fallback) with auto-close on exit `0` and pause on error.
 - **Dependency Discovery & Health Check**
   - Automatically discovers `yt-dlp` and `ffmpeg` in `PATH` and common Linux/Windows install directories.
   - Footer status badges with one-click **Paths...** override dialog and **Update `yt-dlp` (`-U`)** button.
@@ -74,17 +74,6 @@ pip install -e ".[dev]"
 QT_QPA_PLATFORM=offscreen pytest -v
 ```
 
-## Building Standalone Executables (PyInstaller)
-
-- **Linux:**
-  ```bash
-  ./packaging/build_linux.sh
-  ```
-- **Windows 11 (PowerShell):**
-  ```powershell
-  .\packaging\build_windows.ps1
-  ```
-
 ## Project Structure
 
 ```text
@@ -101,5 +90,5 @@ src/yt_dlp_gui/
 └── ui/
     ├── main_window.py         # Main desktop window
     ├── theme.py               # Modern Dark & Light Qt stylesheets
-    └── widgets/               # Advanced panel, Batch queue, Collapsible drawer, Log console, Path dialog
+    └── widgets/               # Action bar, Single/Batch/Advanced panels, Status footer, Log console, Path dialog
 ```

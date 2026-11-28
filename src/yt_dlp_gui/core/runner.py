@@ -9,6 +9,7 @@ import sys
 import threading
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QObject, QThread, Signal
 
@@ -133,7 +134,7 @@ class _CancellableProcessWorker(QThread):
 
 
 class DependencyCheckWorker(QThread):
-    """Background worker that detects yt-dlp and ffmpeg without blocking UI startup."""
+    """Background worker that detects yt-dlp and ffmpeg concurrently without blocking UI startup."""
 
     check_complete = Signal(object, object)  # (DependencyInfo, DependencyInfo)
 
@@ -146,17 +147,40 @@ class DependencyCheckWorker(QThread):
         super().__init__(parent)
         self._yt_dlp_override = yt_dlp_override
         self._ffmpeg_override = ffmpeg_override
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        """Cooperatively cancel in-flight dependency probes so shutdown completes quickly."""
+        self._cancel_event.set()
+
+    def _probe_yt_dlp(self) -> DependencyInfo:
+        try:
+            return discover_yt_dlp(
+                override_path=self._yt_dlp_override or None,
+                cancel_event=self._cancel_event,
+            )
+        except Exception:  # noqa: BLE001 - QThread boundary must always return DependencyInfo
+            return DependencyInfo(name="yt-dlp")
+
+    def _probe_ffmpeg(self) -> DependencyInfo:
+        try:
+            return discover_ffmpeg(
+                override_path=self._ffmpeg_override or None,
+                cancel_event=self._cancel_event,
+            )
+        except Exception:  # noqa: BLE001 - QThread boundary must always return DependencyInfo
+            return DependencyInfo(name="ffmpeg")
 
     def run(self) -> None:
-        try:
-            yt_info = discover_yt_dlp(override_path=self._yt_dlp_override or None)
-        except Exception:  # noqa: BLE001 - QThread boundary must always emit check_complete
-            yt_info = DependencyInfo(name="yt-dlp")
-        try:
-            ff_info = discover_ffmpeg(override_path=self._ffmpeg_override or None)
-        except Exception:  # noqa: BLE001 - QThread boundary must always emit check_complete
-            ff_info = DependencyInfo(name="ffmpeg")
-        self.check_complete.emit(yt_info, ff_info)
+        if self._cancel_event.is_set():
+            return
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            yt_future = pool.submit(self._probe_yt_dlp)
+            ff_future = pool.submit(self._probe_ffmpeg)
+            yt_info = yt_future.result()
+            ff_info = ff_future.result()
+        if not self._cancel_event.is_set():
+            self.check_complete.emit(yt_info, ff_info)
 
 
 class UpdateYtDlpWorker(_CancellableProcessWorker):
@@ -251,7 +275,7 @@ class DownloadTaskWorker(_CancellableProcessWorker):
             if self.external_terminal:
                 self._run_external(resolved_cwd)
             else:
-                self._run_internal()
+                self._run_internal(resolved_cwd)
         except Exception as exc:  # noqa: BLE001 - QThread boundary must always emit task_finished
             self._fail(f"Unexpected download worker error: {exc}")
 
@@ -289,11 +313,14 @@ class DownloadTaskWorker(_CancellableProcessWorker):
             self._clear_process()
             cleanup_temp_script(spec)
 
-    def _run_internal(self) -> None:
+    def _run_internal(self, cwd: str | None = None) -> None:
+        popen_kwargs = _piped_popen_kwargs()
+        if cwd:
+            popen_kwargs["cwd"] = cwd
         last_error_line = ""
         proc: subprocess.Popen | None = None
         try:
-            proc = subprocess.Popen(self.cmd_args, **_piped_popen_kwargs())
+            proc = subprocess.Popen(self.cmd_args, **popen_kwargs)
             self._register_process(proc)
 
             if proc.stdout is not None:
@@ -363,8 +390,8 @@ class BatchDownloadManager(QObject):
     def wait_all(self, timeout_ms: int = 3000) -> None:
         """Wait for all active and finishing QThread workers to exit cleanly."""
         for worker in list(self._active_workers.values()) + list(self._finishing_workers):
-            if worker.isRunning():
-                worker.wait(timeout_ms)
+            if worker.isRunning() and not worker.wait(timeout_ms):
+                worker.setParent(None)
 
     def start(
         self,
@@ -391,7 +418,7 @@ class BatchDownloadManager(QObject):
         self._pump_queue()
 
     def stop_all(self) -> None:
-        if not self.is_running:
+        if not self.is_running or self._stopping:
             return
         self._stopping = True
         # Mark remaining pending items as stopped

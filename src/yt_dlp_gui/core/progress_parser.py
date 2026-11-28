@@ -93,12 +93,12 @@ def parse_yt_dlp_line(line: str) -> ProgressEvent | None:
             detail=" ".join(parts),
         )
 
-    for pattern, percent, phase, detail in _PATH_EVENT_RULES:
+    for pattern, rule_percent, phase, detail in _PATH_EVENT_RULES:
         m = pattern.match(stripped)
         if m:
             title = _title_from_path(m.group("path"))
             return ProgressEvent(
-                percent=percent,
+                percent=rule_percent,
                 phase=phase,
                 detected_title=title,
                 detail=detail if detail is not None else f"Downloading: {title}",

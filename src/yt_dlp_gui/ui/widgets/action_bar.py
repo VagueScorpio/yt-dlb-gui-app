@@ -101,6 +101,7 @@ class ActionFooterBar(QFrame):
         on_batch_tab: bool,
         batch_stop_enabled: bool,
         update_active: bool = False,
+        single_stopping: bool = False,
     ) -> None:
         self.download_btn.setEnabled(not (single_running or batch_running or update_active))
         self.download_btn.setText("Start Queue" if on_batch_tab else "Download")
@@ -108,8 +109,8 @@ class ActionFooterBar(QFrame):
             self.stop_single_btn.setEnabled(batch_stop_enabled)
             self.stop_single_btn.setText("Stop Queue")
         else:
-            self.stop_single_btn.setEnabled(single_running)
-            self.stop_single_btn.setText("Stop")
+            self.stop_single_btn.setEnabled(single_running and not single_stopping)
+            self.stop_single_btn.setText("Stopping..." if single_stopping else "Stop")
 
     def stop_timers(self) -> None:
         self._copy_reset_timer.stop()

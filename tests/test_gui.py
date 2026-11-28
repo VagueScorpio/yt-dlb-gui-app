@@ -342,3 +342,63 @@ def test_prepare_download_shows_checking_message_during_startup_probe(
     assert warnings == []
     win._dep_worker = None
 
+
+def test_unverified_dependency_badges_and_cleared_tooltips(qtbot, tmp_path: Path) -> None:
+    win = _make_window(qtbot, tmp_path)
+    win._on_dependencies_checked(
+        DependencyInfo(name="yt-dlp", path="/fake/yt-dlp", version=None),
+        DependencyInfo(name="ffmpeg", path="/fake/ffmpeg", version=None),
+    )
+    assert "Unverified" in win.yt_dlp_badge.text()
+    assert win.yt_dlp_badge.property("badge") == "warn"
+    assert "Unverified" in win.ffmpeg_badge.text()
+    assert win.ffmpeg_badge.property("badge") == "warn"
+
+    win.status_footer.set_checking()
+    assert win.yt_dlp_badge.toolTip() == ""
+    assert win.ffmpeg_badge.toolTip() == ""
+
+
+def test_batch_preview_refreshes_on_queue_change_and_blank_folder_rejected(
+    qtbot, tmp_path: Path, monkeypatch
+) -> None:
+    win = _make_window(qtbot, tmp_path)
+    win.mode_tabs.setCurrentWidget(win.batch_panel)
+    assert "<BATCH_URL>" in win.command_preview_edit.text()
+
+    win.batch_panel.add_urls(["https://example.com/batch_item_1"])
+    assert "https://example.com/batch_item_1" in win.command_preview_edit.text()
+
+    win.batch_panel.clear_all()
+    assert "<BATCH_URL>" in win.command_preview_edit.text()
+
+    # Blank output folder is rejected in _prepare_download
+    warnings: list[tuple[str, str]] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, title, msg: warnings.append((title, msg)))
+    win.yt_dlp_info = DependencyInfo(name="yt-dlp", path="/usr/bin/yt-dlp", version="2026.05.12")
+    win.folder_edit.setText("   ")
+    assert win._prepare_download("https://example.com/v") is None
+    assert len(warnings) == 1 and warnings[0][0] == "No Download Folder"
+
+
+def test_single_stopping_persists_across_tab_switch_and_error_tooltip(qtbot, tmp_path: Path) -> None:
+    win = _make_window(qtbot, tmp_path)
+    win._single_active = True
+    win._single_stopping = True
+    win._sync_action_state()
+    assert win.stop_single_btn.isEnabled() is False
+    assert win.stop_single_btn.text() == "Stopping..."
+
+    # Switching tabs and back must not re-enable Stop while still stopping
+    win.mode_tabs.setCurrentWidget(win.batch_panel)
+    win.mode_tabs.setCurrentWidget(win.single_panel)
+    assert win.stop_single_btn.isEnabled() is False
+    assert win.stop_single_btn.text() == "Stopping..."
+
+    long_error = "ERROR: " + "x" * 80
+    win.single_panel.set_finished(1, False, long_error)
+    assert win.single_status_label.toolTip() == long_error
+    win.single_panel.set_starting()
+    assert win.single_status_label.toolTip() == ""
+
+

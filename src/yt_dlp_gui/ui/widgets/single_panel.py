@@ -81,6 +81,7 @@ class SingleDownloadPanel(QWidget):
         self.single_progress_bar.setValue(0)
         self.single_progress_bar.setFormat("Starting...")
         self.single_status_label.setText("Downloading...")
+        self.single_status_label.setToolTip("")
 
     def set_stopping(self) -> None:
         self.single_status_label.setText("Stopping...")
@@ -102,12 +103,16 @@ class SingleDownloadPanel(QWidget):
         if cancelled:
             self.single_progress_bar.setFormat("Stopped")
             self.single_status_label.setText("Stopped by user")
+            self.single_status_label.setToolTip("Stopped by user")
             return "--- Download stopped by user ---"
         if exit_code == 0:
             self.single_progress_bar.setValue(100)
             self.single_progress_bar.setFormat("100% - Complete")
             self.single_status_label.setText("Download complete")
+            self.single_status_label.setToolTip("Download complete")
             return "--- Download completed successfully ---"
+        full_err = error_msg or f"Error (code {exit_code})"
         self.single_progress_bar.setFormat("Failed")
-        self.single_status_label.setText(error_msg[:48] or f"Error (code {exit_code})")
+        self.single_status_label.setText(full_err[:48])
+        self.single_status_label.setToolTip(full_err)
         return f"--- Download failed: {error_msg} ---"

@@ -5,8 +5,11 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -152,35 +155,104 @@ def _find_executable_detailed(
     return None, False, False
 
 
-def _query_first_output_line(executable: str, flag: str, timeout: float) -> str | None:
-    """Run `[executable, flag]` and return the first non-empty stdout line, if any."""
+def _kill_probe_process(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
     try:
-        proc = subprocess.run(
-            [executable, flag],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            check=False,
-            creationflags=_subprocess_creationflags(),
-        )
-        if proc.returncode == 0 and proc.stdout:
-            lines = proc.stdout.strip().splitlines()
+        if sys.platform.startswith("win"):
+            proc.kill()
+        else:
+            own_pgid = os.getpgid(0)
+            try:
+                pgid = os.getpgid(proc.pid)
+                if pgid != own_pgid:
+                    os.killpg(pgid, signal.SIGKILL)
+                else:
+                    proc.kill()
+            except (OSError, ProcessLookupError):
+                proc.kill()
+    except OSError:
+        pass
+
+
+def _query_first_output_line(
+    executable: str,
+    flag: str,
+    timeout: float,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> str | None:
+    """Run `[executable, flag]` with cooperative cancellation and return the first stdout line."""
+    if cancel_event is not None and cancel_event.is_set():
+        return None
+
+    popen_kwargs: dict = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if sys.platform.startswith("win"):
+        popen_kwargs["creationflags"] = _subprocess_creationflags()
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    proc: subprocess.Popen | None = None
+    try:
+        proc = subprocess.Popen([executable, flag], **popen_kwargs)
+        if cancel_event is None:
+            stdout, _stderr = proc.communicate(timeout=timeout)
+        else:
+            deadline = time.monotonic() + timeout
+            stdout = ""
+            while True:
+                if cancel_event.is_set() or (remaining := deadline - time.monotonic()) <= 0:
+                    _kill_probe_process(proc)
+                    try:
+                        proc.communicate(timeout=1.0)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+                    return None
+                try:
+                    stdout, _stderr = proc.communicate(timeout=min(0.15, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+
+        if proc.returncode == 0 and stdout:
+            lines = stdout.strip().splitlines()
             return lines[0] if lines else None
     except (OSError, subprocess.SubprocessError):
-        pass
+        if proc is not None:
+            _kill_probe_process(proc)
+            try:
+                proc.communicate(timeout=1.0)
+            except (OSError, subprocess.SubprocessError):
+                pass
     return None
 
 
-def query_yt_dlp_version(executable: str, timeout: float = 8.0) -> str | None:
+def query_yt_dlp_version(
+    executable: str,
+    timeout: float = 8.0,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> str | None:
     """Run `yt-dlp --version` and return the version string."""
-    return _query_first_output_line(executable, "--version", timeout)
+    return _query_first_output_line(executable, "--version", timeout, cancel_event=cancel_event)
 
 
-def query_ffmpeg_version(executable: str, timeout: float = 8.0) -> str | None:
+def query_ffmpeg_version(
+    executable: str,
+    timeout: float = 8.0,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> str | None:
     """Run `ffmpeg -version` and extract the concise version token."""
-    first_line = _query_first_output_line(executable, "-version", timeout)
+    first_line = _query_first_output_line(
+        executable, "-version", timeout, cancel_event=cancel_event
+    )
     if not first_line:
         return None
     match = _FFMPEG_VERSION_RE.search(first_line)
@@ -189,24 +261,43 @@ def query_ffmpeg_version(executable: str, timeout: float = 8.0) -> str | None:
 
 def _discover_dependency(
     name: str,
-    version_fn: Callable[[str], str | None],
+    version_fn: Callable[..., str | None],
     override_path: str | None = None,
+    *,
+    cancel_event: threading.Event | None = None,
 ) -> DependencyInfo:
     path, is_override, in_path = _find_executable_detailed(name, override_path=override_path)
+    version = (
+        version_fn(path, cancel_event=cancel_event)
+        if path and not (cancel_event is not None and cancel_event.is_set())
+        else None
+    )
     return DependencyInfo(
         name=name,
         path=path,
-        version=version_fn(path) if path else None,
+        version=version,
         is_override=is_override,
         in_path=in_path,
     )
 
 
-def discover_yt_dlp(override_path: str | None = None) -> DependencyInfo:
+def discover_yt_dlp(
+    override_path: str | None = None,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> DependencyInfo:
     """Discover yt-dlp binary and its version."""
-    return _discover_dependency("yt-dlp", query_yt_dlp_version, override_path)
+    return _discover_dependency(
+        "yt-dlp", query_yt_dlp_version, override_path, cancel_event=cancel_event
+    )
 
 
-def discover_ffmpeg(override_path: str | None = None) -> DependencyInfo:
+def discover_ffmpeg(
+    override_path: str | None = None,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> DependencyInfo:
     """Discover ffmpeg binary and its version."""
-    return _discover_dependency("ffmpeg", query_ffmpeg_version, override_path)
+    return _discover_dependency(
+        "ffmpeg", query_ffmpeg_version, override_path, cancel_event=cancel_event
+    )

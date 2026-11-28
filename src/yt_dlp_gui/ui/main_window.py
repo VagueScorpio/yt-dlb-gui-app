@@ -91,9 +91,11 @@ class MainWindow(QMainWindow):
         self.ffmpeg_info = DependencyInfo(name="ffmpeg")
 
         self._dep_worker: DependencyCheckWorker | None = None
+        self._dep_recheck_pending: bool = False
         self._update_worker: UpdateYtDlpWorker | None = None
         self._single_worker: DownloadTaskWorker | None = None
         self._single_active: bool = False
+        self._single_stopping: bool = False
         self._update_active: bool = False
         self._finishing_threads: set[QThread] = set()
         self._batch_manager = BatchDownloadManager(parent=self)
@@ -215,6 +217,7 @@ class MainWindow(QMainWindow):
         # Tab 2: Batch Queue
         self.batch_panel = BatchQueuePanel()
         self.batch_panel.table.itemSelectionChanged.connect(self._refresh_command_preview)
+        self.batch_panel.queue_changed.connect(self._refresh_command_preview)
         self.mode_tabs.addTab(self.batch_panel, "Batch Queue")
 
         self.mode_tabs.currentChanged.connect(self._on_mode_tab_changed)
@@ -385,6 +388,7 @@ class MainWindow(QMainWindow):
             on_batch_tab=self.mode_tabs.currentWidget() is self.batch_panel,
             batch_stop_enabled=self.batch_panel.stop_queue_btn.isEnabled(),
             update_active=self._update_active,
+            single_stopping=self._single_stopping,
         )
         self.status_footer.set_update_enabled(
             self.yt_dlp_info.found
@@ -420,17 +424,16 @@ class MainWindow(QMainWindow):
         with self._sync_guard():
             self.format_combo.clear()
             if audio_mode:
-                label, enum_cls, selected = "Audio Format:", AudioFormat, self._selected_audio_format
+                self.format_label.setText("Audio Format:")
+                values = [fmt.value for fmt in AudioFormat]
+                selected_value = self._selected_audio_format.value
             else:
-                label, enum_cls, selected = (
-                    "Container / Extension:",
-                    VideoContainer,
-                    self._selected_video_container,
-                )
-            self.format_label.setText(label)
-            for item in enum_cls:
-                self.format_combo.addItem(item.value, item.value)
-            self.format_combo.setCurrentIndex(max(0, self.format_combo.findData(selected.value)))
+                self.format_label.setText("Container / Extension:")
+                values = [container.value for container in VideoContainer]
+                selected_value = self._selected_video_container.value
+            for value in values:
+                self.format_combo.addItem(value, value)
+            self.format_combo.setCurrentIndex(max(0, self.format_combo.findData(selected_value)))
 
     def _on_quality_changed(self) -> None:
         if self._sync_depth > 0:
@@ -699,20 +702,26 @@ class MainWindow(QMainWindow):
     def _retire_thread(self, thread: QThread) -> None:
         """Schedule QThread deletion once finished and clear active references."""
         self._finishing_threads.discard(thread)
-        if self._dep_worker is thread:
+        was_dep_worker = self._dep_worker is thread
+        if was_dep_worker:
             self._dep_worker = None
         if self._update_worker is thread:
             self._update_worker = None
         if self._single_worker is thread:
             self._single_worker = None
         thread.deleteLater()
+        if was_dep_worker and self._dep_recheck_pending:
+            self._dep_recheck_pending = False
+            self.check_dependencies()
 
     # ------------------------------------------------------------------
     # Dependency Discovery & Updater
     # ------------------------------------------------------------------
     def check_dependencies(self) -> None:
         if self._dep_worker is not None and self._dep_worker.isRunning():
+            self._dep_recheck_pending = True
             return
+        self._dep_recheck_pending = False
         self.status_footer.set_checking()
 
         worker = DependencyCheckWorker(
@@ -814,14 +823,21 @@ class MainWindow(QMainWindow):
             return None
 
         options = self.build_options()
-        if options.output_dir:
-            try:
-                ensure_directory(options.output_dir)
-            except (OSError, ValueError) as exc:
-                QMessageBox.warning(
-                    self, "Invalid Download Folder", f"Could not create folder:\n{exc}"
-                )
-                return None
+        if not options.output_dir:
+            QMessageBox.warning(
+                self,
+                "No Download Folder",
+                "Please choose a download folder before starting a download.",
+            )
+            self.folder_edit.setFocus()
+            return None
+        try:
+            ensure_directory(options.output_dir)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(
+                self, "Invalid Download Folder", f"Could not create folder:\n{exc}"
+            )
+            return None
 
         builder = self.create_command_builder(for_preview=False)
         try:
@@ -867,6 +883,7 @@ class MainWindow(QMainWindow):
         self.log_console.append_line(f"--- Starting download: {url} ---")
         self.single_panel.set_starting()
         self._single_active = True
+        self._single_stopping = False
         self._sync_action_state()
 
         if self._single_worker is not None and self._single_worker.isRunning():
@@ -897,8 +914,9 @@ class MainWindow(QMainWindow):
 
     def stop_single_download(self) -> None:
         if self._single_worker is not None and self._single_worker.isRunning():
+            self._single_stopping = True
             self.single_panel.set_stopping()
-            self.stop_single_btn.setEnabled(False)
+            self._sync_action_state()
             self._single_worker.cancel()
 
     def _on_single_progress(self, _task_id: str, percent: float, detail: str) -> None:
@@ -911,6 +929,7 @@ class MainWindow(QMainWindow):
         self, _task_id: str, exit_code: int, cancelled: bool, error_msg: str
     ) -> None:
         self._single_active = False
+        self._single_stopping = False
         if self._single_worker is not None and self._single_worker.isRunning():
             self._finishing_threads.add(self._single_worker)
         self._sync_action_state()
@@ -966,7 +985,13 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Clean Shutdown
     # ------------------------------------------------------------------
+    @staticmethod
+    def _wait_or_detach_thread(thread: QThread | None, timeout_ms: int) -> None:
+        if thread is not None and thread.isRunning() and not thread.wait(timeout_ms):
+            thread.setParent(None)
+
     def closeEvent(self, event) -> None:
+        self._dep_recheck_pending = False
         try:
             self.config_store.save(self.collect_settings())
         except OSError:
@@ -977,18 +1002,14 @@ class MainWindow(QMainWindow):
         if self._batch_manager.is_running:
             self._batch_manager.stop_all()
 
-        for worker in (self._single_worker, self._update_worker):
+        for worker in (self._single_worker, self._update_worker, self._dep_worker):
             if worker is not None and worker.isRunning():
                 worker.cancel()
-                worker.wait(5000)
+                self._wait_or_detach_thread(worker, 5000)
 
         self._batch_manager.wait_all(5000)
 
-        for thread, timeout in (
-            (self._dep_worker, 5000),
-            *((t, 3000) for t in list(self._finishing_threads)),
-        ):
-            if thread is not None and thread.isRunning():
-                thread.wait(timeout)
+        for thread in list(self._finishing_threads):
+            self._wait_or_detach_thread(thread, 3000)
 
         super().closeEvent(event)

@@ -226,10 +226,17 @@ def test_url_starting_with_dash_gets_single_separator() -> None:
     cmd = builder.build(DownloadOptions(), "-weird-id")
     assert cmd[-2:] == ["--", "-weird-id"]
 
-    # Does not emit duplicate `--` if user already passed `--` in custom_raw_flags
+    # Does not emit duplicate `--` if user already passed trailing `--` in custom_raw_flags
     cmd_dup = builder.build(DownloadOptions(custom_raw_flags="--verbose --"), "-weird-id")
     assert cmd_dup.count("--") == 1
     assert cmd_dup[-2:] == ["--", "-weird-id"]
+
+    # Still emits `--` when `--` appeared earlier as an option value (M-004a)
+    cmd_mid = builder.build(
+        DownloadOptions(custom_raw_flags="--replace-in-metadata title -- _"),
+        "-weird-id",
+    )
+    assert cmd_mid[-2:] == ["--", "-weird-id"]
 
 
 def test_preview_renders_placeholder_when_url_blank() -> None:

@@ -48,14 +48,13 @@ class StatusFooterBar(QFrame):
     def _set_badge(label: QLabel, text: str, state: str, tooltip: str = "") -> None:
         label.setText(text)
         label.setProperty("badge", state)
-        if tooltip:
-            label.setToolTip(tooltip)
+        label.setToolTip(tooltip)
         label.style().unpolish(label)
         label.style().polish(label)
 
     def set_checking(self) -> None:
-        self._set_badge(self.yt_dlp_badge, "yt-dlp: Checking...", "pending")
-        self._set_badge(self.ffmpeg_badge, "ffmpeg: Checking...", "pending")
+        self._set_badge(self.yt_dlp_badge, "yt-dlp: Checking...", "pending", tooltip="")
+        self._set_badge(self.ffmpeg_badge, "ffmpeg: Checking...", "pending", tooltip="")
 
     def update_dependencies(
         self,
@@ -65,13 +64,23 @@ class StatusFooterBar(QFrame):
         update_active: bool,
     ) -> None:
         if yt_info.found:
-            ver = f"v{yt_info.version}" if yt_info.version else "Ready"
-            self._set_badge(
-                self.yt_dlp_badge,
-                f"{yt_info.name}: {ver}",
-                "ok",
-                tooltip=f"Path: {yt_info.path}",
-            )
+            if yt_info.version:
+                self._set_badge(
+                    self.yt_dlp_badge,
+                    f"{yt_info.name}: v{yt_info.version}",
+                    "ok",
+                    tooltip=f"Path: {yt_info.path}",
+                )
+            else:
+                self._set_badge(
+                    self.yt_dlp_badge,
+                    f"{yt_info.name}: Unverified",
+                    "warn",
+                    tooltip=(
+                        f"Path: {yt_info.path}\n"
+                        "Warning: `yt-dlp --version` failed or timed out."
+                    ),
+                )
             self.update_yt_dlp_btn.setEnabled(not update_active)
         else:
             self._set_badge(
@@ -86,10 +95,17 @@ class StatusFooterBar(QFrame):
             self.update_yt_dlp_btn.setEnabled(False)
 
         if ff_info.found:
-            tip = f"Path: {ff_info.path}"
             if ff_info.version:
-                tip += f"\nVersion: {ff_info.version}"
-            self._set_badge(self.ffmpeg_badge, f"{ff_info.name}: Ready", "ok", tooltip=tip)
+                tip = f"Path: {ff_info.path}\nVersion: {ff_info.version}"
+                self._set_badge(self.ffmpeg_badge, f"{ff_info.name}: Ready", "ok", tooltip=tip)
+            else:
+                tip = (
+                    f"Path: {ff_info.path}\n"
+                    "Warning: `ffmpeg -version` failed or timed out."
+                )
+                self._set_badge(
+                    self.ffmpeg_badge, f"{ff_info.name}: Unverified", "warn", tooltip=tip
+                )
         else:
             self._set_badge(
                 self.ffmpeg_badge,
