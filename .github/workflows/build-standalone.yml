@@ -198,13 +198,16 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           TAG="${{ steps.tag.outputs.name }}"
           ls -lh release-artifacts/
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-artifacts/* --clobber
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-artifacts/* --repo "$GH_REPO" --clobber
           else
             gh release create "$TAG" release-artifacts/* \
+              --repo "$GH_REPO" \
+              --target "${{ github.sha }}" \
               --title "${TAG} — Self-Contained Standalone Executables" \
               --notes "Self-contained standalone executables bundling Python, PySide6 (Qt6), yt-dlp, ffmpeg, and ffprobe. No Python or external tools required."
           fi
