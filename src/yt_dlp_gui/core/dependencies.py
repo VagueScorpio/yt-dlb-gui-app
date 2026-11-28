@@ -10,6 +10,12 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
+from yt_dlp_gui.core.bundled import (
+    binary_filename,
+    get_bundled_bin_dirs,
+    get_managed_bin_dir,
+    is_frozen,
+)
 from yt_dlp_gui.core.models import DependencyInfo
 
 
@@ -123,11 +129,11 @@ def find_executable(
     override_path: str | None = None,
     platform_name: str | None = None,
 ) -> tuple[str | None, bool]:
-    """Locate a binary using explicit override, PATH, and common fallback locations.
+    """Locate a binary using explicit override, bundled/managed dirs, PATH, and fallbacks.
 
     Returns (resolved_path_or_none, is_override).
     """
-    path, is_override, _in_path = _find_executable_detailed(
+    path, is_override, _in_path, _is_bundled, _is_managed = _find_executable_detailed(
         binary_name, override_path=override_path, platform_name=platform_name
     )
     return path, is_override
@@ -137,22 +143,36 @@ def _find_executable_detailed(
     binary_name: str,
     override_path: str | None = None,
     platform_name: str | None = None,
-) -> tuple[str | None, bool, bool]:
-    """Return (resolved_path_or_none, is_override, in_path)."""
+) -> tuple[str | None, bool, bool, bool, bool]:
+    """Return (resolved_path_or_none, is_override, in_path, is_bundled, is_managed)."""
     if override_path and override_path.strip():
         resolved = validate_override_path(override_path, platform_name=platform_name)
         if resolved:
-            return resolved, True, False
+            return resolved, True, False, False, False
+
+    exe_name = binary_filename(binary_name, platform_name=platform_name)
+
+    # In frozen standalone builds, prefer a persistent self-updated binary over the bundled copy,
+    # and prefer bundled tools over host PATH so the executable stays self-contained.
+    if is_frozen():
+        managed_candidate = get_managed_bin_dir(platform_name=platform_name) / exe_name
+        if _is_executable_file(managed_candidate, platform_name=platform_name):
+            return str(managed_candidate), False, False, False, True
+
+        for bundled_dir in get_bundled_bin_dirs():
+            bundled_candidate = bundled_dir / exe_name
+            if _is_executable_file(bundled_candidate, platform_name=platform_name):
+                return str(bundled_candidate), False, False, True, False
 
     in_path = shutil.which(binary_name)
     if in_path:
-        return in_path, False, True
+        return in_path, False, True, False, False
 
     for candidate in _candidate_search_paths(binary_name, platform_name=platform_name):
         if _is_executable_file(candidate, platform_name=platform_name):
-            return str(candidate), False, False
+            return str(candidate), False, False, False, False
 
-    return None, False, False
+    return None, False, False, False, False
 
 
 def query_yt_dlp_version(executable: str, timeout: float = 8.0) -> str | None:
@@ -205,7 +225,7 @@ def query_ffmpeg_version(executable: str, timeout: float = 8.0) -> str | None:
 
 def discover_yt_dlp(override_path: str | None = None) -> DependencyInfo:
     """Discover yt-dlp binary and its version."""
-    path, is_override, in_path = _find_executable_detailed(
+    path, is_override, in_path, is_bundled, is_managed = _find_executable_detailed(
         "yt-dlp", override_path=override_path
     )
     version = query_yt_dlp_version(path) if path else None
@@ -215,12 +235,14 @@ def discover_yt_dlp(override_path: str | None = None) -> DependencyInfo:
         version=version,
         is_override=is_override,
         in_path=in_path,
+        is_bundled=is_bundled,
+        is_managed=is_managed,
     )
 
 
 def discover_ffmpeg(override_path: str | None = None) -> DependencyInfo:
     """Discover ffmpeg binary and its version."""
-    path, is_override, in_path = _find_executable_detailed(
+    path, is_override, in_path, is_bundled, is_managed = _find_executable_detailed(
         "ffmpeg", override_path=override_path
     )
     version = query_ffmpeg_version(path) if path else None
@@ -230,4 +252,6 @@ def discover_ffmpeg(override_path: str | None = None) -> DependencyInfo:
         version=version,
         is_override=is_override,
         in_path=in_path,
+        is_bundled=is_bundled,
+        is_managed=is_managed,
     )

@@ -4,6 +4,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+SKIP_FETCH=0
+for arg in "$@"; do
+    if [ "$arg" = "--skip-fetch" ]; then
+        SKIP_FETCH=1
+    fi
+done
+
 PYTHON_BIN="${PYTHON_BIN:-}"
 if [ -z "$PYTHON_BIN" ]; then
     if [ -x "$ROOT_DIR/.venv/bin/python" ]; then
@@ -21,6 +28,13 @@ if ! "$PYTHON_BIN" -c "import PyInstaller" >/dev/null 2>&1; then
     "$PYTHON_BIN" -m pip install "pyinstaller>=6.6.0"
 fi
 
-"$PYTHON_BIN" -m PyInstaller --clean --noconfirm packaging/yt-dlp-gui.spec
+if [ "$SKIP_FETCH" -eq 0 ]; then
+    "$PYTHON_BIN" packaging/fetch_bundled_tools.py --target linux64
+fi
 
-echo "Build complete: dist/yt-dlp-gui"
+REQUIRE_BUNDLED_TOOLS=1 "$PYTHON_BIN" -m PyInstaller --clean --noconfirm packaging/yt-dlp-gui.spec
+
+echo "Running isolated self-test against dist/yt-dlp-gui ..."
+PATH="" QT_QPA_PLATFORM=offscreen "$ROOT_DIR/dist/yt-dlp-gui" --self-test --require-bundled
+
+echo "Self-contained Linux build complete: dist/yt-dlp-gui"

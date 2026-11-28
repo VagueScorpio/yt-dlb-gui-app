@@ -1,0 +1,25 @@
+Third-Party Software Notices (Standalone Distribution)
+======================================================
+
+This standalone executable bundles the following third-party components so it
+can run without Python, yt-dlp, or FFmpeg pre-installed:
+
+1. Python Runtime
+   - License: Python Software Foundation License (PSF-2.0)
+   - Website: https://www.python.org/
+
+2. PySide6 / Qt for Python (Qt6)
+   - License: GNU Lesser General Public License v3 (LGPL-3.0)
+   - Website: https://wiki.qt.io/Qt_for_Python
+   - Source:  https://code.qt.io/cgit/pyside/pyside-setup.git/
+
+3. yt-dlp
+   - License: The Unlicense (Public Domain)
+   - Website: https://github.com/yt-dlp/yt-dlp
+
+4. FFmpeg (BtbN Static GPL Builds)
+   - License: GNU General Public License v3 (GPL-3.0)
+   - Website: https://ffmpeg.org/
+   - Builds:  https://github.com/BtbN/FFmpeg-Builds
+   - Note:    When redistributing standalone binaries containing GPL FFmpeg
+              builds, the combined distribution must comply with GPL-3.0.

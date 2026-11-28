@@ -30,3 +30,6 @@ Thumbs.db
 
 # Audit pre-edit backups
 audit/backup/
+
+# Downloaded standalone vendor binaries (yt-dlp, ffmpeg, ffprobe)
+packaging/vendor/

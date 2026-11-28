@@ -10,6 +10,7 @@ import threading
 
 from PySide6.QtCore import QObject, QThread, Signal
 
+from yt_dlp_gui.core.bundled import stage_writable_yt_dlp
 from yt_dlp_gui.core.command_builder import CommandBuilder, CommandBuilderError
 from yt_dlp_gui.core.config_store import ensure_directory
 from yt_dlp_gui.core.dependencies import discover_ffmpeg, discover_yt_dlp
@@ -115,9 +116,16 @@ class UpdateYtDlpWorker(QThread):
     log_line = Signal(str)
     update_complete = Signal(bool, str)
 
-    def __init__(self, yt_dlp_path: str, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        yt_dlp_path: str,
+        *,
+        is_bundled: bool = False,
+        parent: QObject | None = None,
+    ) -> None:
         super().__init__(parent)
         self._yt_dlp_path = yt_dlp_path
+        self._is_bundled = is_bundled
         self._cancel_event = threading.Event()
         self._proc_lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
@@ -135,8 +143,20 @@ class UpdateYtDlpWorker(QThread):
             self.update_complete.emit(False, "Update cancelled.")
             return
 
-        cmd = [self._yt_dlp_path, "-U"]
-        self.log_line.emit(f"$ {self._yt_dlp_path} -U")
+        target_exe = self._yt_dlp_path
+        if self._is_bundled:
+            try:
+                staged = stage_writable_yt_dlp(self._yt_dlp_path)
+                target_exe = str(staged)
+                self.log_line.emit(f"[update] Staged persistent yt-dlp binary to {target_exe}")
+            except OSError as exc:
+                msg = f"Failed to prepare writable yt-dlp copy for update: {exc}"
+                self.log_line.emit(msg)
+                self.update_complete.emit(False, msg)
+                return
+
+        cmd = [target_exe, "-U"]
+        self.log_line.emit(f"$ {target_exe} -U")
         popen_kwargs: dict = {
             "stdout": subprocess.PIPE,
             "stderr": subprocess.STDOUT,

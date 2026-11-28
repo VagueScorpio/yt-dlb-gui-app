@@ -1,105 +1,55 @@
-# yt-dlp Desktop GUI
+# yt-dlp Desktop GUI — Standalone Executable Branch (`standalone-exe`)
 
-A clean, responsive, cross-platform desktop GUI for [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) built with **Python 3.11+** and **PySide6 (Qt6)**, targeting **Windows 11** and **Linux** (Linux Mint, Ubuntu, and general distros).
+> **Branch note:** This `standalone-exe` branch builds **100% self-contained standalone executables** for **Windows 11 (`.exe`)** and **Linux** that require **no Python, no `yt-dlp`, and no `ffmpeg` installed on the machine**.
+> For the lightweight run-from-source / script version, see the [`main`](https://github.com/VagueScorpio/yt-dlb-gui-app/tree/main) branch.
 
-## Features
+## What's Bundled Inside the Executable
 
-- **Single URL & Batch Queue Modes**
-  - Single URL input bar with **Paste**, **Clear**, and real-time progress bar / speed / ETA indicator.
-  - Batch Queue tab with multi-line URL input, **Import from `.txt` File**, status table (`Queued`, `Downloading`, `Completed`, `Failed`, `Stopped`), detected title, individual progress bars, configurable concurrency (`1`–`3` simultaneous downloads), **Stop Queue**, and **Retry Failed**.
-- **Destination & Filename Templates**
-  - Auto-detects existing `-P` / `--paths` from `~/.config/yt-dlp/config` (or Windows `%APPDATA%\yt-dlp\config.txt`), falling back to `~/Downloads/yt-dlp` (created automatically).
-  - Native OS folder picker (**Browse...**) and **Open Folder** (Explorer / Nemo / Nautilus / Finder).
-  - Filename template presets (`Clean Title`, `Uploader - Title`, `Playlist Numbered`, `Title + Video ID`, and editable `Custom Template`).
-- **Quality & Format Controls**
-  - Resolutions: `Best Available (No Cap)`, `2160p (4K)`, `1440p (2K)`, `1080p (Full HD)`, `720p (HD - Default)`, `480p (SD)`, `360p (Data Saver)`, and `Audio Only`.
-  - Video containers: `MP4 (Best Compatibility)`, `Original / Native Container`, `MKV`, `WebM`.
-  - Audio extraction formats: `MP3 (320k / VBR Best)`, `M4A (Native AAC)`, `FLAC`, `OPUS`, `WAV`.
-- **Collapsible Advanced Options**
-  - One-click **Social Media Mode Preset (IG / X / TikTok)** (clears strict height caps, sets `Uploader - Title` naming, enables browser cookies, and restores previous settings when toggled off).
-  - `--ignore-config` enabled by default with a **Use System yt-dlp Config** toggle.
-  - Browser Cookies (`None`, `Firefox`, `Chrome`, `Brave`, `Edge`).
-  - Subtitles (`Embed Subtitles` and/or `Save Separate .srt File`), Thumbnail & Metadata embedding (default ON).
-  - SponsorBlock (`Off`, `Skip Sponsors Only`, `Remove All Segments`).
-  - Clip / Timestamp Trimming (`--download-sections`), Playlist toggle + Range (`-I`), Download Archive (`archive.txt`), and Custom Raw Flags.
-- **Execution & Live Visibility**
-  - **Live Command Preview** bar with one-click **Copy** directly above the **Download** button.
-  - Collapsible **Real-Time Log Console** drawer streaming `yt-dlp` stdout/stderr.
-  - Optional **Run in External Terminal (Auto-Close on Complete)** mode supporting Linux terminal emulators (`gnome-terminal`, `xfce4-terminal`, `mate-terminal`, `konsole`, `kitty`, `alacritty`, `x-terminal-emulator`) and Windows (`wt.exe` / `cmd.exe`) with auto-close on exit `0` and pause on error.
-- **Dependency Discovery & Health Check**
-  - Automatically discovers `yt-dlp` and `ffmpeg` in `PATH` and common Linux/Windows install directories.
-  - Footer status badges with one-click **Paths...** override dialog and **Update `yt-dlp` (`-U`)** button.
-  - Dark & Light theme switcher with persistent settings.
+Every standalone executable packages:
+- **Python 3.12 runtime** + **PySide6 (Qt6)** GUI
+- **`yt-dlp`** (official Windows `yt-dlp.exe` / official Linux standalone `yt-dlp_linux`)
+- **`ffmpeg`** & **`ffprobe`** (official static BtbN GPL builds)
+- **Third-party license notices** ([`packaging/THIRD_PARTY_NOTICES.txt`](packaging/THIRD_PARTY_NOTICES.txt))
 
-## Prerequisites
+### Persistent `yt-dlp -U` Self-Updates
+Because one-file executables extract bundled binaries into a temporary folder on launch, clicking **Update `yt-dlp` (`-U`)** inside the standalone app automatically copies `yt-dlp` into your persistent user app data directory:
+- **Windows 11:** `%APPDATA%\yt-dlp-gui\bin\yt-dlp.exe`
+- **Linux:** `~/.config/yt-dlp-gui/bin/yt-dlp`
 
-- **Python 3.11+**
-- **`yt-dlp`** and **`ffmpeg`** installed and available in `PATH` (or configured via the footer **Paths...** button):
-  - **Linux (Mint / Ubuntu):**
-    ```bash
-    sudo apt install ffmpeg
-    # Recommended latest yt-dlp binary:
-    sudo curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp
-    sudo chmod a+rx /usr/local/bin/yt-dlp
-    ```
-  - **Windows 11:**
-    ```powershell
-    winget install yt-dlp.yt-dlp Gyan.FFmpeg
-    ```
+All subsequent launches automatically prefer the updated binary (while still letting you override paths via **Paths...** in the footer).
 
-## Quick Start (Run from Source)
+## Download Prebuilt Executables (No Python Needed)
 
-```bash
-python3 -m venv .venv
-# Linux:
-source .venv/bin/activate
-# Windows PowerShell:
-# .venv\Scripts\Activate.ps1
+GitHub Actions automatically builds and smoke-tests both standalone binaries on every push to `standalone-exe` and publishes release assets on `v*-standalone` tags:
 
-pip install -r requirements.txt
-python run.py
-```
+1. Open the repository's **Actions** tab → **Build Standalone Executables** workflow (or **Releases** for tagged standalone releases).
+2. Download:
+   - **Windows 11:** `yt-dlp-gui-windows-x64.exe` (double-click to run — zero setup!)
+   - **Linux (x86_64):** `yt-dlp-gui-linux-x64` (`chmod +x yt-dlp-gui-linux-x64 && ./yt-dlp-gui-linux-x64`)
 
-Or install as a package and launch via the `yt-dlp-gui` command:
+## Building Locally
 
-```bash
-pip install -e .
-yt-dlp-gui
-```
+If you want to compile the self-contained executable yourself:
+
+- **Windows 11 (PowerShell):**
+  ```powershell
+  .\packaging\build_windows.ps1
+  # Output: dist\yt-dlp-gui.exe
+  ```
+- **Linux (Ubuntu / Linux Mint):**
+  ```bash
+  ./packaging/build_linux.sh
+  # Output: dist/yt-dlp-gui
+  ```
+
+Both scripts automatically:
+1. Fetch the latest official standalone `yt-dlp`, `ffmpeg`, and `ffprobe` binaries via `packaging/fetch_bundled_tools.py` (pass `--skip-fetch` / `-SkipFetch` to reuse cached binaries in `packaging/vendor/`).
+2. Compile the self-contained one-file binary using `packaging/yt-dlp-gui.spec` (`REQUIRE_BUNDLED_TOOLS=1`).
+3. Run an isolated `--self-test --require-bundled` smoke test with Python/tools stripped from `PATH` to verify the executable is genuinely self-contained.
 
 ## Running Tests
 
 ```bash
 pip install -e ".[dev]"
 QT_QPA_PLATFORM=offscreen pytest -v
-```
-
-## Building Standalone Executables (PyInstaller)
-
-- **Linux:**
-  ```bash
-  ./packaging/build_linux.sh
-  ```
-- **Windows 11 (PowerShell):**
-  ```powershell
-  .\packaging\build_windows.ps1
-  ```
-
-## Project Structure
-
-```text
-src/yt_dlp_gui/
-├── app.py                     # QApplication bootstrap & HiDPI setup
-├── core/
-│   ├── command_builder.py     # Safe yt-dlp argv construction & preview formatting
-│   ├── config_store.py        # Settings persistence & ~/.config/yt-dlp/config -P parser
-│   ├── dependencies.py        # Cross-platform yt-dlp / ffmpeg discovery & version checks
-│   ├── models.py              # Dataclasses & enums for options, queue items, settings
-│   ├── progress_parser.py     # Real-time yt-dlp stdout progress & title parser
-│   ├── runner.py              # Qt background workers & concurrent batch queue manager
-│   └── terminal_launcher.py   # Linux & Windows auto-close external terminal wrapper
-└── ui/
-    ├── main_window.py         # Main desktop window
-    ├── theme.py               # Modern Dark & Light Qt stylesheets
-    └── widgets/               # Advanced panel, Batch queue, Collapsible drawer, Log console, Path dialog
 ```

@@ -158,10 +158,24 @@ class DependencyInfo:
     version: str | None = None
     is_override: bool = False
     in_path: bool = True
+    is_bundled: bool = False
+    is_managed: bool = False
 
     @property
     def found(self) -> bool:
         return bool(self.path)
+
+    @property
+    def source_label(self) -> str:
+        if self.is_override:
+            return "Override"
+        if self.is_managed:
+            return "Managed (Updated)"
+        if self.is_bundled:
+            return "Bundled"
+        if self.in_path:
+            return "System PATH"
+        return "System Fallback"
 
 
 @dataclass

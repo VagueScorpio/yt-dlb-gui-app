@@ -665,20 +665,27 @@ class MainWindow(QMainWindow):
             custom_raw_flags=self.advanced_panel.custom_flags_edit.text().strip(),
         )
 
-    def _effective_ffmpeg_arg(self) -> str | None:
+    def _effective_ffmpeg_arg(self, *, for_preview: bool = False) -> str | None:
         """Return explicit --ffmpeg-location path whenever overridden or found outside PATH."""
         if not self.ffmpeg_info.path:
+            return None
+        if for_preview and (self.ffmpeg_info.is_bundled or self.ffmpeg_info.is_managed):
             return None
         if self.ffmpeg_info.is_override or not self.ffmpeg_info.in_path:
             return self.ffmpeg_info.path
         return None
 
     def create_command_builder(self, *, for_preview: bool = False) -> CommandBuilder:
-        ff_path = self._effective_ffmpeg_arg()
+        ff_path = self._effective_ffmpeg_arg(for_preview=for_preview)
         if for_preview:
             yt_path = (
                 self.yt_dlp_info.path
-                if (self.yt_dlp_info.path and (self.yt_dlp_info.is_override or not self.yt_dlp_info.in_path))
+                if (
+                    self.yt_dlp_info.path
+                    and not self.yt_dlp_info.is_bundled
+                    and not self.yt_dlp_info.is_managed
+                    and (self.yt_dlp_info.is_override or not self.yt_dlp_info.in_path)
+                )
                 else "yt-dlp"
             )
             return CommandBuilder(yt_dlp_path=yt_path, ffmpeg_path=ff_path)
@@ -917,11 +924,12 @@ class MainWindow(QMainWindow):
 
         if yt_info.found:
             ver = f"v{yt_info.version}" if yt_info.version else "Ready"
+            suffix = " (Bundled)" if yt_info.is_bundled else ""
             self._set_badge(
                 self.yt_dlp_badge,
-                f"{yt_info.name}: {ver}",
+                f"{yt_info.name}: {ver}{suffix}",
                 "ok",
-                tooltip=f"Path: {yt_info.path}",
+                tooltip=f"Source: {yt_info.source_label}\nPath: {yt_info.path}",
             )
             self.update_yt_dlp_btn.setEnabled(not self._update_active)
         else:
@@ -934,10 +942,11 @@ class MainWindow(QMainWindow):
             self.update_yt_dlp_btn.setEnabled(False)
 
         if ff_info.found:
-            tip = f"Path: {ff_info.path}"
+            suffix = " (Bundled)" if ff_info.is_bundled else ""
+            tip = f"Source: {ff_info.source_label}\nPath: {ff_info.path}"
             if ff_info.version:
                 tip += f"\nVersion: {ff_info.version}"
-            self._set_badge(self.ffmpeg_badge, f"{ff_info.name}: Ready", "ok", tooltip=tip)
+            self._set_badge(self.ffmpeg_badge, f"{ff_info.name}: Ready{suffix}", "ok", tooltip=tip)
         else:
             self._set_badge(
                 self.ffmpeg_badge,
@@ -990,7 +999,11 @@ class MainWindow(QMainWindow):
         self._update_active = True
         self.update_yt_dlp_btn.setEnabled(False)
         self.update_yt_dlp_btn.setText("Updating...")
-        worker = UpdateYtDlpWorker(self.yt_dlp_info.path, parent=self)
+        worker = UpdateYtDlpWorker(
+            self.yt_dlp_info.path,
+            is_bundled=self.yt_dlp_info.is_bundled,
+            parent=self,
+        )
         worker.log_line.connect(self.log_console.append_line)
         worker.update_complete.connect(self._on_update_complete)
         worker.finished.connect(lambda w=worker: self._retire_thread(w))
