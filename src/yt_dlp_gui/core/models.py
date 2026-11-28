@@ -87,9 +87,7 @@ class BrowserCookieSource(str, Enum):
 
     @property
     def cli_value(self) -> str | None:
-        if self is BrowserCookieSource.NONE:
-            return None
-        return self.value.lower()
+        return None if self is BrowserCookieSource.NONE else self.value.lower()
 
 
 class SponsorBlockMode(str, Enum):
@@ -99,11 +97,13 @@ class SponsorBlockMode(str, Enum):
 
     @property
     def cli_value(self) -> str | None:
-        if self is SponsorBlockMode.SPONSORS_ONLY:
-            return "sponsor"
-        if self is SponsorBlockMode.REMOVE_ALL:
-            return "all"
-        return None
+        return _SPONSORBLOCK_CLI.get(self)
+
+
+_SPONSORBLOCK_CLI: dict[SponsorBlockMode, str] = {
+    SponsorBlockMode.SPONSORS_ONLY: "sponsor",
+    SponsorBlockMode.REMOVE_ALL: "all",
+}
 
 
 class QueueItemStatus(str, Enum):

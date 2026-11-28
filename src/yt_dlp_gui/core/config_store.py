@@ -20,14 +20,10 @@ def get_app_config_dir(platform_name: str | None = None) -> Path:
     """Return the platform-appropriate configuration directory for this app."""
     plat = platform_name or sys.platform
     if plat.startswith("win"):
-        appdata = os.environ.get("APPDATA")
-        if appdata:
-            return Path(appdata) / "yt-dlp-gui"
-        return Path.home() / "AppData" / "Roaming" / "yt-dlp-gui"
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    if xdg:
-        return Path(xdg) / "yt-dlp-gui"
-    return Path.home() / ".config" / "yt-dlp-gui"
+        base = Path(appdata) if (appdata := os.environ.get("APPDATA")) else Path.home() / "AppData" / "Roaming"
+    else:
+        base = Path(xdg) if (xdg := os.environ.get("XDG_CONFIG_HOME")) else Path.home() / ".config"
+    return base / "yt-dlp-gui"
 
 
 def get_system_yt_dlp_config_candidates(

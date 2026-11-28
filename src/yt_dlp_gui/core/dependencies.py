@@ -22,12 +22,9 @@ def _subprocess_creationflags() -> int:
 
 
 def _is_executable_file(path: Path, platform_name: str | None = None) -> bool:
-    plat = platform_name or sys.platform
     if not path.is_file():
         return False
-    if plat.startswith("win"):
-        return True
-    return os.access(path, os.X_OK)
+    return (platform_name or sys.platform).startswith("win") or os.access(path, os.X_OK)
 
 
 def _iter_winget_matches(winget_pkgs: Path, exe: str, max_depth: int = 4) -> Iterator[Path]:
@@ -75,7 +72,7 @@ def _candidate_search_paths(
         program_data = Path(os.environ.get("ProgramData", r"C:\ProgramData"))
         userprofile = Path(os.environ.get("USERPROFILE", str(home)))
 
-        for fixed in (
+        yield from (
             local_appdata / "Microsoft" / "WinGet" / "Links" / exe,
             userprofile / "scoop" / "shims" / exe,
             program_data / "chocolatey" / "bin" / exe,
@@ -83,8 +80,7 @@ def _candidate_search_paths(
             program_files / binary_name / exe,
             program_files / binary_name / "bin" / exe,
             Path(r"C:\ffmpeg\bin") / exe,
-        ):
-            yield fixed
+        )
 
         # Only scan WinGet Packages if all fixed paths missed
         yield from _iter_winget_matches(
@@ -93,15 +89,14 @@ def _candidate_search_paths(
         return
 
     # Linux / macOS
-    for fixed in (
+    yield from (
         Path("/usr/local/bin") / binary_name,
         home / ".local" / "bin" / binary_name,
         Path("/usr/bin") / binary_name,
         Path("/snap/bin") / binary_name,
         Path("/opt/homebrew/bin") / binary_name,
         home / "bin" / binary_name,
-    ):
-        yield fixed
+    )
 
 
 def validate_override_path(
