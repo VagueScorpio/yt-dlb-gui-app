@@ -15,6 +15,10 @@ from yt_dlp_gui.core.models import (
 
 TIMESTAMP_RE = re.compile(r"^(?:(?P<h>\d{1,3}):)?(?P<m>\d{1,2}):(?P<s>\d{2})(?P<frac>\.\d+)?$")
 _WIN_DISPLAY_META = set(' \t"&|<>^()%;!$')
+_CONTAINER_EXTS: dict[VideoContainer, tuple[str, str]] = {
+    VideoContainer.MP4: ("mp4", "m4a"),
+    VideoContainer.WEBM: ("webm", "webm"),
+}
 
 
 class CommandBuilderError(ValueError):
@@ -189,65 +193,31 @@ class CommandBuilder:
     @staticmethod
     def _build_format_args(options: DownloadOptions) -> list[str]:
         if options.is_audio_mode:
-            if options.audio_format is AudioFormat.MP3:
-                return ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
-            if options.audio_format is AudioFormat.M4A:
-                return [
-                    "-f",
-                    "ba[ext=m4a]/ba/b",
-                    "-x",
-                    "--audio-format",
-                    "m4a",
-                    "--audio-quality",
-                    "0",
-                ]
-            if options.audio_format is AudioFormat.FLAC:
-                return ["-x", "--audio-format", "flac", "--audio-quality", "0"]
-            if options.audio_format is AudioFormat.OPUS:
-                return ["-x", "--audio-format", "opus", "--audio-quality", "0"]
-            return ["-x", "--audio-format", "wav", "--audio-quality", "0"]
+            prefix = ["-f", "ba[ext=m4a]/ba/b"] if options.audio_format is AudioFormat.M4A else []
+            return [
+                *prefix,
+                "-x",
+                "--audio-format",
+                options.audio_format.name.lower(),
+                "--audio-quality",
+                "0",
+            ]
 
-        # Video mode
         max_h = options.quality.max_height
+        h = f"[height<={max_h}]" if max_h is not None else ""
+        base = f"bv*{h}+ba/b{h}"
         container = options.video_container
 
-        if container is VideoContainer.MP4:
-            if max_h is not None:
-                fmt = (
-                    f"bv*[height<={max_h}][ext=mp4]+ba[ext=m4a]/"
-                    f"b[height<={max_h}][ext=mp4]/"
-                    f"bv*[height<={max_h}]+ba/"
-                    f"b[height<={max_h}]"
-                )
-            else:
-                fmt = "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b"
-            return ["-f", fmt, "--merge-output-format", "mp4"]
-
-        if container is VideoContainer.NATIVE:
-            if max_h is not None:
-                fmt = f"bv*[height<={max_h}]+ba/b[height<={max_h}]"
-            else:
-                fmt = "bv*+ba/b"
-            return ["-f", fmt]
-
-        if container is VideoContainer.MKV:
-            if max_h is not None:
-                fmt = f"bv*[height<={max_h}]+ba/b[height<={max_h}]"
-            else:
-                fmt = "bv*+ba/b"
-            return ["-f", fmt, "--merge-output-format", "mkv"]
-
-        # VideoContainer.WEBM
-        if max_h is not None:
-            fmt = (
-                f"bv*[height<={max_h}][ext=webm]+ba[ext=webm]/"
-                f"b[height<={max_h}][ext=webm]/"
-                f"bv*[height<={max_h}]+ba/"
-                f"b[height<={max_h}]"
-            )
+        if container in _CONTAINER_EXTS:
+            v_ext, a_ext = _CONTAINER_EXTS[container]
+            fmt = f"bv*{h}[ext={v_ext}]+ba[ext={a_ext}]/b{h}[ext={v_ext}]/{base}"
         else:
-            fmt = "bv*[ext=webm]+ba[ext=webm]/b[ext=webm]/bv*+ba/b"
-        return ["-f", fmt, "--merge-output-format", "webm"]
+            fmt = base
+
+        args = ["-f", fmt]
+        if container is not VideoContainer.NATIVE:
+            args.extend(["--merge-output-format", container.name.lower()])
+        return args
 
     @staticmethod
     def _build_download_section(start: str, end: str) -> str | None:
