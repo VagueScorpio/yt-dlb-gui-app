@@ -4,6 +4,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import TypeVar
+
+_EnumT = TypeVar("_EnumT", bound=Enum)
+
+
+def parse_enum(enum_cls: type[_EnumT], value: object, default: _EnumT) -> _EnumT:
+    """Parse an enum member from `value`, returning `default` if invalid."""
+    try:
+        return enum_cls(value)
+    except ValueError:
+        return default
 
 
 class QualityPreset(str, Enum):

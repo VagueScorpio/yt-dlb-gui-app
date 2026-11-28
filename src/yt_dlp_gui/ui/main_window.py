@@ -46,6 +46,7 @@ from yt_dlp_gui.core.models import (
     QueueItem,
     SponsorBlockMode,
     VideoContainer,
+    parse_enum,
 )
 from yt_dlp_gui.core.runner import (
     BatchDownloadManager,
@@ -54,6 +55,7 @@ from yt_dlp_gui.core.runner import (
     UpdateYtDlpWorker,
 )
 from yt_dlp_gui.ui.theme import get_stylesheet
+from yt_dlp_gui.ui.widgets import set_combo_by_data
 from yt_dlp_gui.ui.widgets.advanced_panel import AdvancedOptionsPanel
 from yt_dlp_gui.ui.widgets.batch_panel import BatchQueuePanel
 from yt_dlp_gui.ui.widgets.collapsible_box import CollapsibleBox
@@ -492,45 +494,44 @@ class MainWindow(QMainWindow):
 
         self.batch_panel.set_external_busy(single_running)
 
+    def _is_audio_mode(self) -> bool:
+        return self.audio_extract_cb.isChecked() or self.current_quality() is QualityPreset.AUDIO_ONLY
+
+    def _set_custom_template_visible(self, visible: bool) -> None:
+        self.custom_template_label.setVisible(visible)
+        self.custom_template_edit.setVisible(visible)
+
     def current_quality(self) -> QualityPreset:
-        try:
-            return QualityPreset(self.quality_combo.currentData())
-        except ValueError:
-            return QualityPreset.P720
+        return parse_enum(QualityPreset, self.quality_combo.currentData(), QualityPreset.P720)
 
     def current_template_preset(self) -> FilenameTemplatePreset:
-        try:
-            return FilenameTemplatePreset(self.template_combo.currentData())
-        except ValueError:
-            return FilenameTemplatePreset.CLEAN_TITLE
+        return parse_enum(
+            FilenameTemplatePreset,
+            self.template_combo.currentData(),
+            FilenameTemplatePreset.CLEAN_TITLE,
+        )
 
     def current_format(self) -> VideoContainer | AudioFormat:
         val = self.format_combo.currentData()
-        if self.audio_extract_cb.isChecked() or self.current_quality() is QualityPreset.AUDIO_ONLY:
-            try:
-                return AudioFormat(val)
-            except ValueError:
-                return self._selected_audio_format
-        try:
-            return VideoContainer(val)
-        except ValueError:
-            return self._selected_video_container
+        if self._is_audio_mode():
+            return parse_enum(AudioFormat, val, self._selected_audio_format)
+        return parse_enum(VideoContainer, val, self._selected_video_container)
 
     def _populate_format_combo(self, *, audio_mode: bool) -> None:
         with self._sync_guard():
             self.format_combo.clear()
             if audio_mode:
-                self.format_label.setText("Audio Format:")
-                for fmt in AudioFormat:
-                    self.format_combo.addItem(fmt.value, fmt.value)
-                idx = self.format_combo.findData(self._selected_audio_format.value)
-                self.format_combo.setCurrentIndex(max(0, idx))
+                label, enum_cls, selected = "Audio Format:", AudioFormat, self._selected_audio_format
             else:
-                self.format_label.setText("Container / Extension:")
-                for container in VideoContainer:
-                    self.format_combo.addItem(container.value, container.value)
-                idx = self.format_combo.findData(self._selected_video_container.value)
-                self.format_combo.setCurrentIndex(max(0, idx))
+                label, enum_cls, selected = (
+                    "Container / Extension:",
+                    VideoContainer,
+                    self._selected_video_container,
+                )
+            self.format_label.setText(label)
+            for item in enum_cls:
+                self.format_combo.addItem(item.value, item.value)
+            self.format_combo.setCurrentIndex(max(0, self.format_combo.findData(selected.value)))
 
     def _on_quality_changed(self) -> None:
         if self._sync_depth > 0:
@@ -552,37 +553,27 @@ class MainWindow(QMainWindow):
         if self._sync_depth > 0:
             return
         with self._sync_guard():
-            if checked:
-                self._populate_format_combo(audio_mode=True)
-            else:
-                if self.current_quality() is QualityPreset.AUDIO_ONLY:
-                    idx = self.quality_combo.findData(self._last_video_quality.value)
-                    if idx >= 0:
-                        self.quality_combo.setCurrentIndex(idx)
-                self._populate_format_combo(audio_mode=False)
+            if not checked and self.current_quality() is QualityPreset.AUDIO_ONLY:
+                set_combo_by_data(self.quality_combo, self._last_video_quality.value)
+            self._populate_format_combo(audio_mode=checked)
         self._refresh_command_preview()
 
     def _on_format_changed(self) -> None:
         if self._sync_depth > 0:
             return
         val = self.format_combo.currentData()
-        if self.audio_extract_cb.isChecked() or self.current_quality() is QualityPreset.AUDIO_ONLY:
-            try:
-                self._selected_audio_format = AudioFormat(val)
-            except ValueError:
-                pass
+        if self._is_audio_mode():
+            self._selected_audio_format = parse_enum(AudioFormat, val, self._selected_audio_format)
         else:
-            try:
-                self._selected_video_container = VideoContainer(val)
-            except ValueError:
-                pass
+            self._selected_video_container = parse_enum(
+                VideoContainer, val, self._selected_video_container
+            )
         self._refresh_command_preview()
 
     def _on_template_preset_changed(self) -> None:
-        preset = self.current_template_preset()
-        is_custom = preset is FilenameTemplatePreset.CUSTOM
-        self.custom_template_label.setVisible(is_custom)
-        self.custom_template_edit.setVisible(is_custom)
+        self._set_custom_template_visible(
+            self.current_template_preset() is FilenameTemplatePreset.CUSTOM
+        )
         self._refresh_command_preview()
 
     def _on_social_mode_toggled(self, enabled: bool) -> None:
@@ -599,16 +590,9 @@ class MainWindow(QMainWindow):
                 # Clear strict height cap & ensure video mode for vertical social clips
                 self.audio_extract_cb.setChecked(False)
                 self._populate_format_combo(audio_mode=False)
-                best_idx = self.quality_combo.findData(QualityPreset.BEST.value)
-                if best_idx >= 0:
-                    self.quality_combo.setCurrentIndex(best_idx)
-
-                tmpl_idx = self.template_combo.findData(FilenameTemplatePreset.UPLOADER_TITLE.value)
-                if tmpl_idx >= 0:
-                    self.template_combo.setCurrentIndex(tmpl_idx)
-                self.custom_template_label.setVisible(False)
-                self.custom_template_edit.setVisible(False)
-
+                set_combo_by_data(self.quality_combo, QualityPreset.BEST.value)
+                set_combo_by_data(self.template_combo, FilenameTemplatePreset.UPLOADER_TITLE.value)
+                self._set_custom_template_visible(False)
                 if self.advanced_panel.current_cookie_source() is BrowserCookieSource.NONE:
                     self.advanced_panel.set_cookie_source(BrowserCookieSource.FIREFOX)
         else:
@@ -619,19 +603,13 @@ class MainWindow(QMainWindow):
             )
             self._social_saved_state = None
             with self._sync_guard():
-                q_idx = self.quality_combo.findData(prev_q.value)
-                if q_idx >= 0:
-                    self.quality_combo.setCurrentIndex(q_idx)
+                set_combo_by_data(self.quality_combo, prev_q.value)
                 self.audio_extract_cb.setChecked(prev_audio)
                 self._populate_format_combo(
                     audio_mode=prev_audio or prev_q is QualityPreset.AUDIO_ONLY
                 )
-                t_idx = self.template_combo.findData(prev_tmpl.value)
-                if t_idx >= 0:
-                    self.template_combo.setCurrentIndex(t_idx)
-                is_custom = prev_tmpl is FilenameTemplatePreset.CUSTOM
-                self.custom_template_label.setVisible(is_custom)
-                self.custom_template_edit.setVisible(is_custom)
+                set_combo_by_data(self.template_combo, prev_tmpl.value)
+                self._set_custom_template_visible(prev_tmpl is FilenameTemplatePreset.CUSTOM)
                 self.advanced_panel.set_cookie_source(prev_cookies)
 
         self._refresh_command_preview()
@@ -707,49 +685,34 @@ class MainWindow(QMainWindow):
         with self._sync_guard():
             self.folder_edit.setText(s.output_dir)
 
-            # Template
-            try:
-                t_preset = FilenameTemplatePreset(s.filename_preset)
-            except ValueError:
-                t_preset = FilenameTemplatePreset.CLEAN_TITLE
-            idx = self.template_combo.findData(t_preset.value)
-            if idx >= 0:
-                self.template_combo.setCurrentIndex(idx)
+            t_preset = parse_enum(
+                FilenameTemplatePreset, s.filename_preset, FilenameTemplatePreset.CLEAN_TITLE
+            )
+            set_combo_by_data(self.template_combo, t_preset.value)
             self.custom_template_edit.setText(s.custom_filename_template)
-            is_custom = t_preset is FilenameTemplatePreset.CUSTOM
-            self.custom_template_label.setVisible(is_custom)
-            self.custom_template_edit.setVisible(is_custom)
+            self._set_custom_template_visible(t_preset is FilenameTemplatePreset.CUSTOM)
 
-            # Container & audio format
-            try:
-                self._selected_video_container = VideoContainer(s.video_container)
-            except ValueError:
-                self._selected_video_container = VideoContainer.MP4
-            try:
-                self._selected_audio_format = AudioFormat(s.audio_format)
-            except ValueError:
-                self._selected_audio_format = AudioFormat.MP3
+            self._selected_video_container = parse_enum(
+                VideoContainer, s.video_container, VideoContainer.MP4
+            )
+            self._selected_audio_format = parse_enum(
+                AudioFormat, s.audio_format, AudioFormat.MP3
+            )
 
-            # Quality & audio toggle
-            try:
-                q_preset = QualityPreset(s.quality)
-            except ValueError:
-                q_preset = QualityPreset.P720
-            q_idx = self.quality_combo.findData(q_preset.value)
-            if q_idx >= 0:
-                self.quality_combo.setCurrentIndex(q_idx)
+            q_preset = parse_enum(QualityPreset, s.quality, QualityPreset.P720)
+            set_combo_by_data(self.quality_combo, q_preset.value)
             if q_preset is not QualityPreset.AUDIO_ONLY:
                 self._last_video_quality = q_preset
 
             audio_mode = s.extract_audio or q_preset is QualityPreset.AUDIO_ONLY
             self.audio_extract_cb.setChecked(audio_mode)
             self._populate_format_combo(audio_mode=audio_mode)
-
             self.external_terminal_cb.setChecked(s.run_in_external_terminal)
 
             # Advanced panel
-            self.advanced_panel.use_system_config_cb.setChecked(s.use_system_config)
-            self.advanced_panel.social_mode_btn.setChecked(s.social_media_mode)
+            adv = self.advanced_panel
+            adv.use_system_config_cb.setChecked(s.use_system_config)
+            adv.social_mode_btn.setChecked(s.social_media_mode)
             if s.social_media_mode and s.social_saved_quality:
                 try:
                     self._social_saved_state = (
@@ -760,22 +723,20 @@ class MainWindow(QMainWindow):
                     )
                 except ValueError:
                     self._social_saved_state = None
-            try:
-                self.advanced_panel.set_cookie_source(BrowserCookieSource(s.cookies_browser))
-            except ValueError:
-                self.advanced_panel.set_cookie_source(BrowserCookieSource.NONE)
-            self.advanced_panel.embed_subs_cb.setChecked(s.embed_subtitles)
-            self.advanced_panel.save_srt_cb.setChecked(s.save_srt_subtitles)
-            self.advanced_panel.embed_thumbnail_cb.setChecked(s.embed_thumbnail)
-            self.advanced_panel.embed_metadata_cb.setChecked(s.embed_metadata)
-            try:
-                self.advanced_panel.set_sponsorblock(SponsorBlockMode(s.sponsorblock))
-            except ValueError:
-                self.advanced_panel.set_sponsorblock(SponsorBlockMode.OFF)
-            self.advanced_panel.allow_playlist_cb.setChecked(s.allow_playlist)
-            self.advanced_panel.playlist_range_edit.setEnabled(s.allow_playlist)
-            self.advanced_panel.download_archive_cb.setChecked(s.use_download_archive)
-            self.advanced_panel.custom_flags_edit.setText(s.custom_raw_flags)
+            adv.set_cookie_source(
+                parse_enum(BrowserCookieSource, s.cookies_browser, BrowserCookieSource.NONE)
+            )
+            adv.embed_subs_cb.setChecked(s.embed_subtitles)
+            adv.save_srt_cb.setChecked(s.save_srt_subtitles)
+            adv.embed_thumbnail_cb.setChecked(s.embed_thumbnail)
+            adv.embed_metadata_cb.setChecked(s.embed_metadata)
+            adv.set_sponsorblock(
+                parse_enum(SponsorBlockMode, s.sponsorblock, SponsorBlockMode.OFF)
+            )
+            adv.allow_playlist_cb.setChecked(s.allow_playlist)
+            adv.playlist_range_edit.setEnabled(s.allow_playlist)
+            adv.download_archive_cb.setChecked(s.use_download_archive)
+            adv.custom_flags_edit.setText(s.custom_raw_flags)
 
             self.batch_panel.concurrency_spin.setValue(max(1, min(3, s.batch_concurrency)))
 

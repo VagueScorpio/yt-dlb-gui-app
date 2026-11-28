@@ -15,7 +15,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from yt_dlp_gui.core.models import BrowserCookieSource, SponsorBlockMode
+from yt_dlp_gui.core.models import BrowserCookieSource, SponsorBlockMode, parse_enum
+from yt_dlp_gui.ui.widgets import set_combo_by_data
 
 
 class AdvancedOptionsPanel(QWidget):
@@ -181,25 +182,17 @@ class AdvancedOptionsPanel(QWidget):
         self.options_changed.emit()
 
     def current_cookie_source(self) -> BrowserCookieSource:
-        val = self.cookies_combo.currentData()
-        try:
-            return BrowserCookieSource(val)
-        except ValueError:
-            return BrowserCookieSource.NONE
+        return parse_enum(
+            BrowserCookieSource, self.cookies_combo.currentData(), BrowserCookieSource.NONE
+        )
 
     def set_cookie_source(self, source: BrowserCookieSource) -> None:
-        idx = self.cookies_combo.findData(source.value)
-        if idx >= 0:
-            self.cookies_combo.setCurrentIndex(idx)
+        set_combo_by_data(self.cookies_combo, source.value)
 
     def current_sponsorblock(self) -> SponsorBlockMode:
-        val = self.sponsorblock_combo.currentData()
-        try:
-            return SponsorBlockMode(val)
-        except ValueError:
-            return SponsorBlockMode.OFF
+        return parse_enum(
+            SponsorBlockMode, self.sponsorblock_combo.currentData(), SponsorBlockMode.OFF
+        )
 
     def set_sponsorblock(self, mode: SponsorBlockMode) -> None:
-        idx = self.sponsorblock_combo.findData(mode.value)
-        if idx >= 0:
-            self.sponsorblock_combo.setCurrentIndex(idx)
+        set_combo_by_data(self.sponsorblock_combo, mode.value)
