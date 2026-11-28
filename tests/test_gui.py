@@ -29,7 +29,13 @@ def _make_window(qtbot, tmp_path: Path) -> MainWindow:
     return win
 
 
-def _make_mock_yt_dlp(tmp_path: Path, body: str | None = None, name: str = "mock-yt-dlp") -> Path:
+def _make_mock_yt_dlp(
+    tmp_path: Path,
+    body: str | None = None,
+    name: str = "mock-yt-dlp",
+    *,
+    monkeypatch=None,
+) -> Path:
     """Create a cross-platform runnable mock yt-dlp script."""
     if body is None:
         body = (
@@ -43,7 +49,7 @@ def _make_mock_yt_dlp(tmp_path: Path, body: str | None = None, name: str = "mock
             "    print('ERROR: simulated download failure', flush=True)\n"
             "    sys.exit(1)\n"
         )
-    return make_fake_binary(tmp_path, name, body)
+    return make_fake_binary(tmp_path, name, body, monkeypatch=monkeypatch)
 
 
 def test_defaults_and_live_command_preview(qtbot, tmp_path: Path) -> None:
@@ -140,9 +146,9 @@ def test_fallback_ffmpeg_passes_ffmpeg_location(qtbot, tmp_path: Path) -> None:
     assert cmd[cmd.index("--ffmpeg-location") + 1] == "/opt/custom/ffmpeg"
 
 
-def test_single_download_end_to_end_and_cancellation(qtbot, tmp_path: Path) -> None:
+def test_single_download_end_to_end_and_cancellation(qtbot, tmp_path: Path, monkeypatch) -> None:
     win = _make_window(qtbot, tmp_path)
-    mock_bin = _make_mock_yt_dlp(tmp_path)
+    mock_bin = _make_mock_yt_dlp(tmp_path, monkeypatch=monkeypatch)
     win.yt_dlp_info = DependencyInfo(name="yt-dlp", path=str(mock_bin), version="2026.05.12")
     win.url_input.setText("https://example.com/watch?v=1234")
 
@@ -160,6 +166,7 @@ def test_single_download_end_to_end_and_cancellation(qtbot, tmp_path: Path) -> N
     slow_bin = _make_mock_yt_dlp(
         tmp_path,
         name="slow-yt-dlp",
+        monkeypatch=monkeypatch,
         body=(
             "import time\n"
             "print('[download]  10.0% of   10.00MiB at    1.00MiB/s ETA 00:09', flush=True)\n"
@@ -174,7 +181,7 @@ def test_single_download_end_to_end_and_cancellation(qtbot, tmp_path: Path) -> N
     assert win.single_progress_bar.format() == "Stopped"
 
 
-def test_batch_queue_concurrent_execution_clear_and_retry(qtbot, tmp_path: Path) -> None:
+def test_batch_queue_concurrent_execution_clear_and_retry(qtbot, tmp_path: Path, monkeypatch) -> None:
     win = _make_window(qtbot, tmp_path)
     flag_file = tmp_path / "allow_retry_success.flag"
     active_dir = tmp_path / "active"
@@ -184,6 +191,7 @@ def test_batch_queue_concurrent_execution_clear_and_retry(qtbot, tmp_path: Path)
     mock_bin = _make_mock_yt_dlp(
         tmp_path,
         name="batch-yt-dlp",
+        monkeypatch=monkeypatch,
         body=(
             "import os, sys, time\n"
             "from pathlib import Path\n"
