@@ -7,10 +7,12 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from yt_dlp_gui.core.models import DependencyInfo
+
+_FFMPEG_VERSION_RE = re.compile(r"ffmpeg version\s+([^\s]+)", re.IGNORECASE)
 
 
 def _subprocess_creationflags() -> int:
@@ -155,11 +157,11 @@ def _find_executable_detailed(
     return None, False, False
 
 
-def query_yt_dlp_version(executable: str, timeout: float = 8.0) -> str | None:
-    """Run `yt-dlp --version` and return the version string."""
+def _query_first_output_line(executable: str, flag: str, timeout: float) -> str | None:
+    """Run `[executable, flag]` and return the first non-empty stdout line, if any."""
     try:
         proc = subprocess.run(
-            [executable, "--version"],
+            [executable, flag],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -176,58 +178,40 @@ def query_yt_dlp_version(executable: str, timeout: float = 8.0) -> str | None:
     return None
 
 
+def query_yt_dlp_version(executable: str, timeout: float = 8.0) -> str | None:
+    """Run `yt-dlp --version` and return the version string."""
+    return _query_first_output_line(executable, "--version", timeout)
+
+
 def query_ffmpeg_version(executable: str, timeout: float = 8.0) -> str | None:
     """Run `ffmpeg -version` and extract the concise version token."""
-    try:
-        proc = subprocess.run(
-            [executable, "-version"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            check=False,
-            creationflags=_subprocess_creationflags(),
-        )
-        if proc.returncode == 0 and proc.stdout:
-            lines = proc.stdout.strip().splitlines()
-            if not lines:
-                return None
-            first_line = lines[0]
-            match = re.search(r"ffmpeg version\s+([^\s]+)", first_line, re.IGNORECASE)
-            if match:
-                return match.group(1)
-            return first_line[:40]
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return None
+    first_line = _query_first_output_line(executable, "-version", timeout)
+    if not first_line:
+        return None
+    match = _FFMPEG_VERSION_RE.search(first_line)
+    return match.group(1) if match else first_line[:40]
+
+
+def _discover_dependency(
+    name: str,
+    version_fn: Callable[[str], str | None],
+    override_path: str | None = None,
+) -> DependencyInfo:
+    path, is_override, in_path = _find_executable_detailed(name, override_path=override_path)
+    return DependencyInfo(
+        name=name,
+        path=path,
+        version=version_fn(path) if path else None,
+        is_override=is_override,
+        in_path=in_path,
+    )
 
 
 def discover_yt_dlp(override_path: str | None = None) -> DependencyInfo:
     """Discover yt-dlp binary and its version."""
-    path, is_override, in_path = _find_executable_detailed(
-        "yt-dlp", override_path=override_path
-    )
-    version = query_yt_dlp_version(path) if path else None
-    return DependencyInfo(
-        name="yt-dlp",
-        path=path,
-        version=version,
-        is_override=is_override,
-        in_path=in_path,
-    )
+    return _discover_dependency("yt-dlp", query_yt_dlp_version, override_path)
 
 
 def discover_ffmpeg(override_path: str | None = None) -> DependencyInfo:
     """Discover ffmpeg binary and its version."""
-    path, is_override, in_path = _find_executable_detailed(
-        "ffmpeg", override_path=override_path
-    )
-    version = query_ffmpeg_version(path) if path else None
-    return DependencyInfo(
-        name="ffmpeg",
-        path=path,
-        version=version,
-        is_override=is_override,
-        in_path=in_path,
-    )
+    return _discover_dependency("ffmpeg", query_ffmpeg_version, override_path)
