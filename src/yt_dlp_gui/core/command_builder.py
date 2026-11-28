@@ -9,6 +9,7 @@ from pathlib import Path
 
 from yt_dlp_gui.core.models import (
     AudioFormat,
+    CookieAuthMode,
     DownloadOptions,
     VideoContainer,
 )
@@ -111,10 +112,24 @@ class CommandBuilder:
         # 4. Format & Quality mapping
         cmd.extend(self._build_format_args(options))
 
-        # 5. Browser cookies
-        cookie_browser = options.cookies_browser.cli_value
-        if cookie_browser:
-            cmd.extend(["--cookies-from-browser", cookie_browser])
+        # 5. Account / Cookie authentication (Browser session or cookies.txt file)
+        auth_mode = options.effective_cookie_auth_mode
+        if auth_mode is CookieAuthMode.BROWSER:
+            cookie_browser = options.cookies_browser.cli_value
+            if not cookie_browser:
+                raise CommandBuilderError(
+                    "Select a browser for --cookies-from-browser or turn off cookie authentication."
+                )
+            profile = options.cookies_browser_profile.strip()
+            browser_spec = f"{cookie_browser}:{profile}" if profile else cookie_browser
+            cmd.extend(["--cookies-from-browser", browser_spec])
+        elif auth_mode is CookieAuthMode.FILE:
+            cookie_file = options.cookies_file.strip()
+            if not cookie_file:
+                raise CommandBuilderError(
+                    "Select a cookies.txt file or switch Cookie Authentication off."
+                )
+            cmd.extend(["--cookies", cookie_file])
 
         # 6. Subtitles
         if options.embed_subtitles or options.save_srt_subtitles:

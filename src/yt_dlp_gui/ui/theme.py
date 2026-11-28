@@ -77,6 +77,24 @@ QLabel#MutedLabel {{
     font-size: 12px;
 }}
 
+QLabel#WarnHint {{
+    background-color: {badge_warn_bg};
+    color: {badge_warn_fg};
+    border: 1px solid {badge_warn_border};
+    border-radius: 7px;
+    padding: 6px 10px;
+    font-size: 12px;
+}}
+
+QLabel#InfoHint {{
+    background-color: {social_bg};
+    color: {social_fg};
+    border: 1px solid {social_border};
+    border-radius: 7px;
+    padding: 6px 10px;
+    font-size: 12px;
+}}
+
 QTabWidget::pane {{
     border: 1px solid {border};
     border-radius: 10px;

@@ -244,3 +244,70 @@ def test_preview_renders_placeholder_when_url_blank() -> None:
     preview = builder.format_preview(DownloadOptions(), "")
     assert "yt-dlp" in preview
     assert "<URL>" in preview
+
+
+def test_cookie_auth_modes_browser_profile_and_cookies_file() -> None:
+    from yt_dlp_gui.core.models import CookieAuthMode
+
+    builder = CommandBuilder()
+
+    # OFF mode suppresses cookies even if a browser/file is remembered in options
+    cmd_off = builder.build(
+        DownloadOptions(
+            cookie_auth_mode=CookieAuthMode.OFF,
+            cookies_browser=BrowserCookieSource.FIREFOX,
+            cookies_file="/tmp/cookies.txt",
+        ),
+        SAMPLE_URL,
+    )
+    assert "--cookies-from-browser" not in cmd_off
+    assert "--cookies" not in cmd_off
+
+    # Browser mode with optional profile emits browser:profile
+    cmd_prof = builder.build(
+        DownloadOptions(
+            cookie_auth_mode=CookieAuthMode.BROWSER,
+            cookies_browser=BrowserCookieSource.FIREFOX,
+            cookies_browser_profile="default-release",
+        ),
+        SAMPLE_URL,
+    )
+    assert cmd_prof[cmd_prof.index("--cookies-from-browser") + 1] == "firefox:default-release"
+    assert "--cookies" not in cmd_prof
+
+    # Chromium-based browser flag mapping
+    cmd_edge = builder.build(
+        DownloadOptions(
+            cookie_auth_mode=CookieAuthMode.BROWSER,
+            cookies_browser=BrowserCookieSource.EDGE,
+            cookies_browser_profile="Profile 1",
+        ),
+        SAMPLE_URL,
+    )
+    assert cmd_edge[cmd_edge.index("--cookies-from-browser") + 1] == "edge:Profile 1"
+    assert BrowserCookieSource.EDGE.is_chromium_based is True
+    assert BrowserCookieSource.FIREFOX.is_chromium_based is False
+
+    # Cookies file mode emits --cookies <path>
+    cmd_file = builder.build(
+        DownloadOptions(
+            cookie_auth_mode=CookieAuthMode.FILE,
+            cookies_browser=BrowserCookieSource.FIREFOX,
+            cookies_file="/home/user/cookies.txt",
+        ),
+        SAMPLE_URL,
+    )
+    assert cmd_file[cmd_file.index("--cookies") + 1] == "/home/user/cookies.txt"
+    assert "--cookies-from-browser" not in cmd_file
+
+    # Missing file in FILE mode or NONE browser in BROWSER mode raises CommandBuilderError
+    with pytest.raises(CommandBuilderError, match="cookies.txt"):
+        builder.build(DownloadOptions(cookie_auth_mode=CookieAuthMode.FILE, cookies_file="  "), SAMPLE_URL)
+    with pytest.raises(CommandBuilderError, match="Select a browser"):
+        builder.build(
+            DownloadOptions(
+                cookie_auth_mode=CookieAuthMode.BROWSER,
+                cookies_browser=BrowserCookieSource.NONE,
+            ),
+            SAMPLE_URL,
+        )

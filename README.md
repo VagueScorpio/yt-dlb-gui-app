@@ -15,10 +15,12 @@ A clean, responsive, cross-platform desktop GUI for [`yt-dlp`](https://github.co
   - Resolutions: `Best Available (No Cap)`, `2160p (4K)`, `1440p (2K)`, `1080p (Full HD)`, `720p (HD - Default)`, `480p (SD)`, `360p (Data Saver)`, and `Audio Only`.
   - Video containers: `MP4 (Best Compatibility)`, `Original / Native Container`, `MKV`, `WebM`.
   - Audio extraction formats: `MP3 (320k / VBR Best)`, `M4A (Native AAC)`, `FLAC`, `OPUS`, `WAV`.
+- **Account & Cookies Authentication (Social Media / Age-Restricted)**
+  - Dedicated always-visible **Pass Login Cookies** switch supporting both **Browser Session (`--cookies-from-browser`)** (`Firefox` recommended, `Chrome`, `Edge`, `Brave`, `Chromium`, `Opera`, `Vivaldi`, plus optional browser profile `browser:profile`) and **Cookies File (`--cookies cookies.txt`)** mode.
+  - Contextual **Windows Permission Note** when Chromium-based browsers are selected (reminding users about Windows cookie DB locking and offering Firefox or `cookies.txt` alternatives) and a one-click **Use Firefox Cookies** prompt when Instagram / X / TikTok URLs are detected.
 - **Collapsible Advanced Options**
-  - One-click **Social Media Mode Preset (IG / X / TikTok)** (clears strict height caps, sets `Uploader - Title` naming, enables browser cookies, and restores previous settings when toggled off).
+  - One-click **Social Media Mode Preset (IG / X / TikTok)** (clears strict height caps, sets `Uploader - Title` naming, enables Firefox login cookies, and restores previous settings when toggled off).
   - `--ignore-config` enabled by default with a **Use System yt-dlp Config** toggle.
-  - Browser Cookies (`None`, `Firefox`, `Chrome`, `Brave`, `Edge`).
   - Subtitles (`Embed Subtitles` and/or `Save Separate .srt File`), Thumbnail & Metadata embedding (default ON).
   - SponsorBlock (`Off`, `Skip Sponsors Only`, `Remove All Segments`).
   - Clip / Timestamp Trimming (`--download-sections`), Playlist toggle + Range (`-I`), Download Archive (`archive.txt`), and Custom Raw Flags.

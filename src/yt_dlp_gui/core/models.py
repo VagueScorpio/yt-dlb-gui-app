@@ -82,12 +82,37 @@ class BrowserCookieSource(str, Enum):
     NONE = "None"
     FIREFOX = "Firefox"
     CHROME = "Chrome"
-    BRAVE = "Brave"
     EDGE = "Edge"
+    BRAVE = "Brave"
+    CHROMIUM = "Chromium"
+    OPERA = "Opera"
+    VIVALDI = "Vivaldi"
 
     @property
     def cli_value(self) -> str | None:
         return None if self is BrowserCookieSource.NONE else self.value.lower()
+
+    @property
+    def is_chromium_based(self) -> bool:
+        return self in _CHROMIUM_BROWSERS
+
+
+_CHROMIUM_BROWSERS: frozenset[BrowserCookieSource] = frozenset(
+    {
+        BrowserCookieSource.CHROME,
+        BrowserCookieSource.EDGE,
+        BrowserCookieSource.BRAVE,
+        BrowserCookieSource.CHROMIUM,
+        BrowserCookieSource.OPERA,
+        BrowserCookieSource.VIVALDI,
+    }
+)
+
+
+class CookieAuthMode(str, Enum):
+    OFF = "Off (Guest)"
+    BROWSER = "Browser Session (--cookies-from-browser)"
+    FILE = "Cookies File (--cookies cookies.txt)"
 
 
 class SponsorBlockMode(str, Enum):
@@ -132,10 +157,15 @@ class DownloadOptions:
     # Execution mode
     run_in_external_terminal: bool = False
 
+    # Authentication / Cookies (social media, age-restricted & login-gated content)
+    cookie_auth_mode: CookieAuthMode | None = None
+    cookies_browser: BrowserCookieSource = BrowserCookieSource.NONE
+    cookies_browser_profile: str = ""
+    cookies_file: str = ""
+
     # Advanced / power-user options
     use_system_config: bool = False  # False => pass --ignore-config
     social_media_mode: bool = False
-    cookies_browser: BrowserCookieSource = BrowserCookieSource.NONE
     embed_subtitles: bool = False
     save_srt_subtitles: bool = False
     embed_thumbnail: bool = True
@@ -147,6 +177,17 @@ class DownloadOptions:
     playlist_range: str = ""
     use_download_archive: bool = False
     custom_raw_flags: str = ""
+
+    @property
+    def effective_cookie_auth_mode(self) -> CookieAuthMode:
+        """Resolve effective auth mode while keeping legacy cookies_browser-only callers compatible."""
+        if self.cookie_auth_mode is not None:
+            return self.cookie_auth_mode
+        if self.cookies_browser is not BrowserCookieSource.NONE:
+            return CookieAuthMode.BROWSER
+        if self.cookies_file.strip():
+            return CookieAuthMode.FILE
+        return CookieAuthMode.OFF
 
     @property
     def is_audio_mode(self) -> bool:
@@ -206,7 +247,10 @@ class AppSettings:
     run_in_external_terminal: bool = False
     use_system_config: bool = False
     social_media_mode: bool = False
+    cookie_auth_mode: str = ""
     cookies_browser: str = BrowserCookieSource.NONE.value
+    cookies_browser_profile: str = ""
+    cookies_file: str = ""
     embed_subtitles: bool = False
     save_srt_subtitles: bool = False
     embed_thumbnail: bool = True
@@ -224,5 +268,6 @@ class AppSettings:
     # Saved pre-Social-Media-Mode snapshot so toggling off works across restarts
     social_saved_quality: str = ""
     social_saved_filename_preset: str = ""
+    social_saved_cookie_auth_mode: str = ""
     social_saved_cookies_browser: str = ""
     social_saved_extract_audio: bool = False

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 from PySide6.QtCore import QThread, QTimer
 from PySide6.QtWidgets import (
@@ -38,6 +40,7 @@ from yt_dlp_gui.core.models import (
     AppSettings,
     AudioFormat,
     BrowserCookieSource,
+    CookieAuthMode,
     DependencyInfo,
     DownloadOptions,
     FilenameTemplatePreset,
@@ -57,6 +60,7 @@ from yt_dlp_gui.ui.theme import get_stylesheet
 from yt_dlp_gui.ui.widgets import set_combo_by_data
 from yt_dlp_gui.ui.widgets.action_bar import ActionFooterBar
 from yt_dlp_gui.ui.widgets.advanced_panel import AdvancedOptionsPanel
+from yt_dlp_gui.ui.widgets.auth_panel import CookieAuthCard
 from yt_dlp_gui.ui.widgets.batch_panel import BatchQueuePanel
 from yt_dlp_gui.ui.widgets.collapsible_box import CollapsibleBox
 from yt_dlp_gui.ui.widgets.log_drawer import LogConsoleWidget
@@ -64,11 +68,14 @@ from yt_dlp_gui.ui.widgets.path_override_dialog import PathOverrideDialog
 from yt_dlp_gui.ui.widgets.single_panel import SingleDownloadPanel
 from yt_dlp_gui.ui.widgets.status_footer import StatusFooterBar
 
-SocialSavedState = tuple[QualityPreset, FilenameTemplatePreset, BrowserCookieSource, bool]
+SocialSavedState = tuple[
+    QualityPreset, FilenameTemplatePreset, CookieAuthMode, BrowserCookieSource, bool
+]
 _DEFAULT_PRE_SOCIAL_STATE: SocialSavedState = (
     QualityPreset.P720,
     FilenameTemplatePreset.CLEAN_TITLE,
-    BrowserCookieSource.NONE,
+    CookieAuthMode.OFF,
+    BrowserCookieSource.FIREFOX,
     False,
 )
 
@@ -152,8 +159,13 @@ class MainWindow(QMainWindow):
         body.addWidget(self._build_destination_card())
         body.addWidget(self._build_quality_card())
 
+        # Always-visible Account & Cookies Card (Social Media / Age-Restricted)
+        self.auth_panel = CookieAuthCard()
+        self.auth_panel.auth_changed.connect(self._refresh_command_preview)
+        body.addWidget(self.auth_panel)
+
         # Collapsible Advanced Options Drawer
-        self.advanced_panel = AdvancedOptionsPanel()
+        self.advanced_panel = AdvancedOptionsPanel(auth_panel=self.auth_panel)
         self.advanced_panel.options_changed.connect(self._refresh_command_preview)
         self.advanced_panel.social_mode_toggled.connect(self._on_social_mode_toggled)
 
@@ -485,7 +497,8 @@ class MainWindow(QMainWindow):
             self._social_saved_state = (
                 self.current_quality(),
                 self.current_template_preset(),
-                self.advanced_panel.current_cookie_source(),
+                self.auth_panel.current_auth_mode(),
+                self.auth_panel.selected_browser_source(),
                 self.audio_extract_cb.isChecked(),
             )
             with self._sync_guard():
@@ -495,10 +508,12 @@ class MainWindow(QMainWindow):
                 set_combo_by_data(self.quality_combo, QualityPreset.BEST.value)
                 set_combo_by_data(self.template_combo, FilenameTemplatePreset.UPLOADER_TITLE.value)
                 self._set_custom_template_visible(False)
-                if self.advanced_panel.current_cookie_source() is BrowserCookieSource.NONE:
-                    self.advanced_panel.set_cookie_source(BrowserCookieSource.FIREFOX)
+                if self.auth_panel.current_auth_mode() is CookieAuthMode.OFF:
+                    self.auth_panel.set_auth_state(
+                        CookieAuthMode.BROWSER, BrowserCookieSource.FIREFOX
+                    )
         else:
-            prev_q, prev_tmpl, prev_cookies, prev_audio = (
+            prev_q, prev_tmpl, prev_auth_mode, prev_cookies, prev_audio = (
                 self._social_saved_state
                 if self._social_saved_state is not None
                 else _DEFAULT_PRE_SOCIAL_STATE
@@ -512,7 +527,7 @@ class MainWindow(QMainWindow):
                 )
                 set_combo_by_data(self.template_combo, prev_tmpl.value)
                 self._set_custom_template_visible(prev_tmpl is FilenameTemplatePreset.CUSTOM)
-                self.advanced_panel.set_cookie_source(prev_cookies)
+                self.auth_panel.set_auth_state(prev_auth_mode, prev_cookies)
 
         self._refresh_command_preview()
 
@@ -520,6 +535,7 @@ class MainWindow(QMainWindow):
         """Collect all current UI control states into a DownloadOptions object."""
         quality = self.current_quality()
         template_preset = self.current_template_preset()
+        auth_mode = self.auth_panel.current_auth_mode()
         return DownloadOptions(
             output_dir=self.folder_edit.text().strip(),
             filename_preset=template_preset,
@@ -529,9 +545,16 @@ class MainWindow(QMainWindow):
             video_container=self._selected_video_container,
             audio_format=self._selected_audio_format,
             run_in_external_terminal=self.external_terminal_cb.isChecked(),
+            cookie_auth_mode=auth_mode,
+            cookies_browser=(
+                self.auth_panel.selected_browser_source()
+                if auth_mode is CookieAuthMode.BROWSER
+                else BrowserCookieSource.NONE
+            ),
+            cookies_browser_profile=self.auth_panel.current_profile(),
+            cookies_file=self.auth_panel.current_cookies_file(),
             use_system_config=self.advanced_panel.use_system_config_cb.isChecked(),
             social_media_mode=self.advanced_panel.social_mode_btn.isChecked(),
-            cookies_browser=self.advanced_panel.current_cookie_source(),
             embed_subtitles=self.advanced_panel.embed_subs_cb.isChecked(),
             save_srt_subtitles=self.advanced_panel.save_srt_cb.isChecked(),
             embed_thumbnail=self.advanced_panel.embed_thumbnail_cb.isChecked(),
@@ -560,6 +583,7 @@ class MainWindow(QMainWindow):
             preview_url = self.batch_panel.selected_or_first_url() or "<BATCH_URL>"
         else:
             preview_url = self.url_input.text()
+        self.auth_panel.set_social_url_hint(preview_url)
         preview = builder.format_preview(options, preview_url)
         self.action_bar.set_preview(preview)
 
@@ -594,23 +618,49 @@ class MainWindow(QMainWindow):
             self._populate_format_combo(audio_mode=audio_mode)
             self.external_terminal_cb.setChecked(s.run_in_external_terminal)
 
+            # Authentication / Cookies (with smooth migration from legacy cookies_browser-only settings)
+            saved_browser = parse_enum(
+                BrowserCookieSource, s.cookies_browser, BrowserCookieSource.NONE
+            )
+            if s.cookie_auth_mode:
+                auth_mode = parse_enum(CookieAuthMode, s.cookie_auth_mode, CookieAuthMode.OFF)
+            elif saved_browser is not BrowserCookieSource.NONE:
+                auth_mode = CookieAuthMode.BROWSER
+            elif s.cookies_file.strip():
+                auth_mode = CookieAuthMode.FILE
+            else:
+                auth_mode = CookieAuthMode.OFF
+            self.auth_panel.set_auth_state(
+                auth_mode,
+                saved_browser if saved_browser is not BrowserCookieSource.NONE else None,
+                profile=s.cookies_browser_profile,
+                cookies_file=s.cookies_file,
+            )
+
             # Advanced panel
             adv = self.advanced_panel
             adv.use_system_config_cb.setChecked(s.use_system_config)
             adv.social_mode_btn.setChecked(s.social_media_mode)
             if s.social_media_mode and s.social_saved_quality:
                 try:
+                    saved_social_browser = BrowserCookieSource(s.social_saved_cookies_browser)
+                    if s.social_saved_cookie_auth_mode:
+                        saved_social_mode = CookieAuthMode(s.social_saved_cookie_auth_mode)
+                    else:
+                        saved_social_mode = (
+                            CookieAuthMode.OFF
+                            if saved_social_browser is BrowserCookieSource.NONE
+                            else CookieAuthMode.BROWSER
+                        )
                     self._social_saved_state = (
                         QualityPreset(s.social_saved_quality),
                         FilenameTemplatePreset(s.social_saved_filename_preset),
-                        BrowserCookieSource(s.social_saved_cookies_browser),
+                        saved_social_mode,
+                        saved_social_browser,
                         bool(s.social_saved_extract_audio),
                     )
                 except ValueError:
                     self._social_saved_state = None
-            adv.set_cookie_source(
-                parse_enum(BrowserCookieSource, s.cookies_browser, BrowserCookieSource.NONE)
-            )
             adv.embed_subs_cb.setChecked(s.embed_subtitles)
             adv.save_srt_cb.setChecked(s.save_srt_subtitles)
             adv.embed_thumbnail_cb.setChecked(s.embed_thumbnail)
@@ -628,6 +678,7 @@ class MainWindow(QMainWindow):
     def collect_settings(self) -> AppSettings:
         opts = self.build_options()
         saved = self._social_saved_state
+        auth_mode = self.auth_panel.current_auth_mode()
         return AppSettings(
             output_dir=opts.output_dir,
             filename_preset=opts.filename_preset.value,
@@ -639,7 +690,10 @@ class MainWindow(QMainWindow):
             run_in_external_terminal=opts.run_in_external_terminal,
             use_system_config=opts.use_system_config,
             social_media_mode=opts.social_media_mode,
-            cookies_browser=opts.cookies_browser.value,
+            cookie_auth_mode=auth_mode.value,
+            cookies_browser=self.auth_panel.selected_browser_source().value,
+            cookies_browser_profile=opts.cookies_browser_profile,
+            cookies_file=opts.cookies_file,
             embed_subtitles=opts.embed_subtitles,
             save_srt_subtitles=opts.save_srt_subtitles,
             embed_thumbnail=opts.embed_thumbnail,
@@ -656,8 +710,9 @@ class MainWindow(QMainWindow):
             window_height=self.height(),
             social_saved_quality=saved[0].value if saved else "",
             social_saved_filename_preset=saved[1].value if saved else "",
-            social_saved_cookies_browser=saved[2].value if saved else "",
-            social_saved_extract_audio=saved[3] if saved else False,
+            social_saved_cookie_auth_mode=saved[2].value if saved else "",
+            social_saved_cookies_browser=saved[3].value if saved else "",
+            social_saved_extract_audio=saved[4] if saved else False,
         )
 
     def _apply_theme(self, theme: str) -> None:
@@ -838,6 +893,27 @@ class MainWindow(QMainWindow):
                 self, "Invalid Download Folder", f"Could not create folder:\n{exc}"
             )
             return None
+
+        if options.effective_cookie_auth_mode is CookieAuthMode.FILE:
+            raw_cookie_file = options.cookies_file.strip()
+            if not raw_cookie_file:
+                QMessageBox.warning(
+                    self,
+                    "No Cookies File Selected",
+                    "Please select a cookies.txt file or turn off cookie authentication.",
+                )
+                self.auth_panel.cookies_file_edit.setFocus()
+                return None
+            resolved_cookie = Path(os.path.expandvars(raw_cookie_file)).expanduser()
+            if not resolved_cookie.is_file():
+                QMessageBox.warning(
+                    self,
+                    "Cookies File Not Found",
+                    f"The selected cookies file does not exist:\n{raw_cookie_file}",
+                )
+                self.auth_panel.cookies_file_edit.setFocus()
+                return None
+            options.cookies_file = str(resolved_cookie)
 
         builder = self.create_command_builder(for_preview=False)
         try:

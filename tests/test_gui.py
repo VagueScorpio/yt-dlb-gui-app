@@ -402,3 +402,70 @@ def test_single_stopping_persists_across_tab_switch_and_error_tooltip(qtbot, tmp
     assert win.single_status_label.toolTip() == ""
 
 
+def test_cookie_auth_card_switches_warnings_and_persistence(
+    qtbot, tmp_path: Path, monkeypatch
+) -> None:
+    from yt_dlp_gui.core.models import CookieAuthMode
+
+    store = ConfigStore(config_file=tmp_path / "settings.json")
+    win = MainWindow(config_store=store, auto_check_deps=False)
+    win.folder_edit.setText(str(tmp_path / "downloads"))
+    qtbot.addWidget(win)
+
+    # Pasting an Instagram URL while cookies are off shows the quick-enable tip
+    assert win.auth_panel.enable_cookies_cb.isChecked() is False
+    win.url_input.setText("https://www.instagram.com/p/DgIfmPYRSYo/")
+    assert win.auth_panel.social_tip_row.isVisibleTo(win) is True
+
+    # Clicking quick-enable enables Firefox cookies and updates command preview
+    win.auth_panel.quick_enable_firefox_btn.click()
+    assert win.auth_panel.enable_cookies_cb.isChecked() is True
+    assert win.auth_panel.current_auth_mode() is CookieAuthMode.BROWSER
+    assert win.auth_panel.current_cookie_source() is BrowserCookieSource.FIREFOX
+    assert win.auth_panel.chromium_warn_label.isVisibleTo(win) is False
+    assert win.auth_panel.social_tip_row.isVisibleTo(win) is False
+    assert "--cookies-from-browser firefox" in win.command_preview_edit.text()
+
+    # Selecting Chrome shows the Windows Chromium DB lock warning and supports profile syntax
+    chrome_idx = win.auth_panel.browser_combo.findData(BrowserCookieSource.CHROME.value)
+    win.auth_panel.browser_combo.setCurrentIndex(chrome_idx)
+    assert win.auth_panel.chromium_warn_label.isVisibleTo(win) is True
+    win.auth_panel.profile_edit.setText("Profile 1")
+    assert "--cookies-from-browser" in win.command_preview_edit.text()
+    assert "chrome:Profile 1" in win.command_preview_edit.text()
+
+    # Toggling switch OFF hides cookies from preview while preserving Chrome + Profile 1
+    win.auth_panel.enable_cookies_cb.setChecked(False)
+    assert "--cookies-from-browser" not in win.command_preview_edit.text()
+    win.auth_panel.enable_cookies_cb.setChecked(True)
+    assert "chrome:Profile 1" in win.command_preview_edit.text()
+
+    # Switching to Cookies File mode validates missing file and accepts valid file
+    file_mode_idx = win.auth_panel.auth_mode_combo.findData(CookieAuthMode.FILE.value)
+    win.auth_panel.auth_mode_combo.setCurrentIndex(file_mode_idx)
+    win.auth_panel.cookies_file_edit.setText(str(tmp_path / "missing_cookies.txt"))
+    warnings: list[tuple[str, str]] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, title, msg: warnings.append((title, msg)))
+    win.yt_dlp_info = DependencyInfo(name="yt-dlp", path="/usr/bin/yt-dlp", version="2026.05.12")
+    assert win._prepare_download("https://www.instagram.com/p/DgIfmPYRSYo/") is None
+    assert len(warnings) == 1 and warnings[0][0] == "Cookies File Not Found"
+
+    real_cookies = tmp_path / "cookies.txt"
+    real_cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    win.auth_panel.cookies_file_edit.setText(str(real_cookies))
+    assert "--cookies " in win.command_preview_edit.text()
+    prepared = win._prepare_download("https://www.instagram.com/p/DgIfmPYRSYo/")
+    assert prepared is not None
+    _opts, _builder, cmd = prepared
+    assert cmd[cmd.index("--cookies") + 1] == str(real_cookies)
+
+    # Persist and reload into a fresh window
+    store.save(win.collect_settings())
+    win2 = MainWindow(config_store=store, auto_check_deps=False)
+    qtbot.addWidget(win2)
+    assert win2.auth_panel.current_auth_mode() is CookieAuthMode.FILE
+    assert win2.auth_panel.current_cookies_file() == str(real_cookies)
+    assert win2.auth_panel.selected_browser_source() is BrowserCookieSource.CHROME
+    assert win2.auth_panel.current_profile() == "Profile 1"
+
+

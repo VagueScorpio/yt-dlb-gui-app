@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -18,6 +20,9 @@ from PySide6.QtWidgets import (
 from yt_dlp_gui.core.models import BrowserCookieSource, SponsorBlockMode, parse_enum
 from yt_dlp_gui.ui.widgets import set_combo_by_data
 
+if TYPE_CHECKING:
+    from yt_dlp_gui.ui.widgets.auth_panel import CookieAuthCard
+
 
 class AdvancedOptionsPanel(QWidget):
     """Houses peripheral and power-user yt-dlp flags inside a collapsible drawer."""
@@ -25,8 +30,14 @@ class AdvancedOptionsPanel(QWidget):
     options_changed = Signal()
     social_mode_toggled = Signal(bool)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        auth_panel: CookieAuthCard | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
+        self._auth_panel = auth_panel
+        self._fallback_cookie_source = BrowserCookieSource.NONE
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -43,7 +54,7 @@ class AdvancedOptionsPanel(QWidget):
         self.social_mode_btn.setCheckable(True)
         self.social_mode_btn.setToolTip(
             "Clears strict height caps for vertical/non-standard social videos, "
-            "sets Uploader - Title filename template, and enables browser cookies."
+            "sets Uploader - Title filename template, and enables Firefox login cookies."
         )
         self.social_mode_btn.toggled.connect(self.social_mode_toggled)
         preset_row.addWidget(self.social_mode_btn)
@@ -59,29 +70,18 @@ class AdvancedOptionsPanel(QWidget):
         preset_row.addStretch(1)
         root.addLayout(preset_row)
 
-        # Grid for dropdowns & timestamps
+        # Grid for SponsorBlock & timestamps
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(10)
 
-        # Browser Cookies
-        grid.addWidget(QLabel("Browser Cookies:"), 0, 0)
-        self.cookies_combo = QComboBox()
-        for src in BrowserCookieSource:
-            self.cookies_combo.addItem(src.value, src.value)
-        self.cookies_combo.setToolTip(
-            "Pass --cookies-from-browser to bypass YouTube bot checks and IG/X login walls."
-        )
-        self.cookies_combo.currentIndexChanged.connect(self._emit_changed)
-        grid.addWidget(self.cookies_combo, 0, 1)
-
         # SponsorBlock
-        grid.addWidget(QLabel("SponsorBlock:"), 0, 2)
+        grid.addWidget(QLabel("SponsorBlock:"), 0, 0)
         self.sponsorblock_combo = QComboBox()
         for mode in SponsorBlockMode:
             self.sponsorblock_combo.addItem(mode.value, mode.value)
         self.sponsorblock_combo.currentIndexChanged.connect(self._emit_changed)
-        grid.addWidget(self.sponsorblock_combo, 0, 3)
+        grid.addWidget(self.sponsorblock_combo, 0, 1, 1, 3)
 
         # Clip / Timestamp Trimming
         grid.addWidget(QLabel("Clip Start (HH:MM:SS):"), 1, 0)
@@ -182,12 +182,15 @@ class AdvancedOptionsPanel(QWidget):
         self.options_changed.emit()
 
     def current_cookie_source(self) -> BrowserCookieSource:
-        return parse_enum(
-            BrowserCookieSource, self.cookies_combo.currentData(), BrowserCookieSource.NONE
-        )
+        if self._auth_panel is not None:
+            return self._auth_panel.current_cookie_source()
+        return self._fallback_cookie_source
 
     def set_cookie_source(self, source: BrowserCookieSource) -> None:
-        set_combo_by_data(self.cookies_combo, source.value)
+        if self._auth_panel is not None:
+            self._auth_panel.set_cookie_source(source)
+        else:
+            self._fallback_cookie_source = source
 
     def current_sponsorblock(self) -> SponsorBlockMode:
         return parse_enum(
