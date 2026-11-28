@@ -253,9 +253,20 @@ class DownloadTaskWorker(_CancellableProcessWorker):
             else:
                 self._run_internal()
         except Exception as exc:  # noqa: BLE001 - QThread boundary must always emit task_finished
-            msg = f"Unexpected download worker error: {exc}"
-            self.log_line.emit(self.task_id, f"[error] {msg}")
-            self.task_finished.emit(self.task_id, 1, False, msg)
+            self._fail(f"Unexpected download worker error: {exc}")
+
+    def _fail(self, msg: str) -> None:
+        self.log_line.emit(self.task_id, f"[error] {msg}")
+        self.task_finished.emit(self.task_id, 1, False, msg)
+
+    def _finish_process(self, exit_code: int, error_msg: str) -> None:
+        if self._cancel_event.is_set():
+            self.task_finished.emit(self.task_id, exit_code, True, "Stopped by user.")
+        elif exit_code == 0:
+            self.progress_updated.emit(self.task_id, 100.0, "Completed")
+            self.task_finished.emit(self.task_id, 0, False, "")
+        else:
+            self.task_finished.emit(self.task_id, exit_code, False, error_msg)
 
     def _run_external(self, cwd: str | None) -> None:
         spec = None
@@ -271,22 +282,9 @@ class DownloadTaskWorker(_CancellableProcessWorker):
                 self.task_id, 0.0, f"Running in {spec.terminal_name}..."
             )
             exit_code = proc.wait()
-            if self._cancel_event.is_set():
-                self.task_finished.emit(self.task_id, exit_code, True, "Stopped by user.")
-            elif exit_code == 0:
-                self.progress_updated.emit(self.task_id, 100.0, "Completed")
-                self.task_finished.emit(self.task_id, 0, False, "")
-            else:
-                self.task_finished.emit(
-                    self.task_id,
-                    exit_code,
-                    False,
-                    f"External terminal exited with code {exit_code}.",
-                )
+            self._finish_process(exit_code, f"External terminal exited with code {exit_code}.")
         except (TerminalLaunchError, OSError) as exc:
-            msg = str(exc)
-            self.log_line.emit(self.task_id, f"[error] {msg}")
-            self.task_finished.emit(self.task_id, 1, False, msg)
+            self._fail(str(exc))
         finally:
             self._clear_process()
             cleanup_temp_script(spec)
@@ -321,18 +319,11 @@ class DownloadTaskWorker(_CancellableProcessWorker):
                         break
 
             exit_code = proc.wait()
-            if self._cancel_event.is_set():
-                self.task_finished.emit(self.task_id, exit_code, True, "Stopped by user.")
-            elif exit_code == 0:
-                self.progress_updated.emit(self.task_id, 100.0, "Completed")
-                self.task_finished.emit(self.task_id, 0, False, "")
-            else:
-                err = last_error_line or f"yt-dlp exited with code {exit_code}."
-                self.task_finished.emit(self.task_id, exit_code, False, err)
+            self._finish_process(
+                exit_code, last_error_line or f"yt-dlp exited with code {exit_code}."
+            )
         except OSError as exc:
-            msg = f"Failed to start yt-dlp: {exc}"
-            self.log_line.emit(self.task_id, f"[error] {msg}")
-            self.task_finished.emit(self.task_id, 1, False, msg)
+            self._fail(f"Failed to start yt-dlp: {exc}")
         finally:
             self._clear_process(proc)
 
@@ -363,6 +354,11 @@ class BatchDownloadManager(QObject):
     @property
     def is_running(self) -> bool:
         return bool(self._active_workers or self._pending)
+
+    def _emit_finished(self) -> None:
+        self.queue_finished.emit(
+            self._completed_count, self._failed_count, self._stopped_count
+        )
 
     def wait_all(self, timeout_ms: int = 3000) -> None:
         """Wait for all active and finishing QThread workers to exit cleanly."""
@@ -404,9 +400,7 @@ class BatchDownloadManager(QObject):
             self._stopped_count += 1
             self.item_status_changed.emit(item.id, QueueItemStatus.STOPPED, "Stopped")
         if not self._active_workers:
-            self.queue_finished.emit(
-                self._completed_count, self._failed_count, self._stopped_count
-            )
+            self._emit_finished()
             return
         for worker in list(self._active_workers.values()):
             worker.cancel()
@@ -414,9 +408,7 @@ class BatchDownloadManager(QObject):
     def _pump_queue(self) -> None:
         if self._stopping:
             if not self._active_workers:
-                self.queue_finished.emit(
-                    self._completed_count, self._failed_count, self._stopped_count
-                )
+                self._emit_finished()
             return
 
         if self._options is None or self._builder is None:
@@ -458,9 +450,7 @@ class BatchDownloadManager(QObject):
             worker.start()
 
         if not self._active_workers and not self._pending:
-            self.queue_finished.emit(
-                self._completed_count, self._failed_count, self._stopped_count
-            )
+            self._emit_finished()
 
     def _cleanup_worker(self, worker: DownloadTaskWorker) -> None:
         # Remove from _active_workers if a thread somehow exited without task_finished
