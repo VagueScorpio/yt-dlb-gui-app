@@ -108,3 +108,6 @@ class StatusFooterBar(QFrame):
         else:
             self.update_yt_dlp_btn.setEnabled(yt_dlp_found)
             self.update_yt_dlp_btn.setText("Update yt-dlp (-U)")
+
+    def set_update_enabled(self, enabled: bool) -> None:
+        self.update_yt_dlp_btn.setEnabled(enabled)

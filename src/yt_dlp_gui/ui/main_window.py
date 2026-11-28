@@ -376,15 +376,22 @@ class MainWindow(QMainWindow):
     # State & Options Synchronization
     # ------------------------------------------------------------------
     def _sync_action_state(self) -> None:
-        """Keep pinned Download/Stop buttons and BatchQueuePanel mutually consistent."""
+        """Keep pinned Download/Stop buttons, Update button, and BatchQueuePanel mutually consistent."""
         single_running = self._single_active
+        batch_running = self._batch_manager.is_running
         self.action_bar.sync_state(
             single_running=single_running,
-            batch_running=self._batch_manager.is_running,
+            batch_running=batch_running,
             on_batch_tab=self.mode_tabs.currentWidget() is self.batch_panel,
             batch_stop_enabled=self.batch_panel.stop_queue_btn.isEnabled(),
+            update_active=self._update_active,
         )
-        self.batch_panel.set_external_busy(single_running)
+        self.status_footer.set_update_enabled(
+            self.yt_dlp_info.found
+            and not self._update_active
+            and not (single_running or batch_running)
+        )
+        self.batch_panel.set_external_busy(single_running or self._update_active)
 
     def _is_audio_mode(self) -> bool:
         return self.audio_extract_cb.isChecked() or self.current_quality() is QualityPreset.AUDIO_ONLY
@@ -726,6 +733,7 @@ class MainWindow(QMainWindow):
         self.status_footer.update_dependencies(
             yt_info, ff_info, update_active=self._update_active
         )
+        self._sync_action_state()
         self._refresh_command_preview()
 
     def _open_path_overrides(self) -> None:
@@ -755,11 +763,19 @@ class MainWindow(QMainWindow):
                 self, "yt-dlp Not Found", "Configure a valid yt-dlp path before updating."
             )
             return
+        if self._single_active or self._batch_manager.is_running:
+            QMessageBox.information(
+                self,
+                "Download In Progress",
+                "Wait for active downloads to finish or stop them before updating yt-dlp.",
+            )
+            return
         if self._update_active:
             return
         self.log_drawer.set_expanded(True)
         self._update_active = True
         self.status_footer.set_updating(True, yt_dlp_found=True)
+        self._sync_action_state()
         worker = UpdateYtDlpWorker(self.yt_dlp_info.path, parent=self)
         worker.log_line.connect(self.log_console.append_line)
         worker.update_complete.connect(self._on_update_complete)
@@ -770,6 +786,7 @@ class MainWindow(QMainWindow):
     def _on_update_complete(self, success: bool, message: str) -> None:
         self._update_active = False
         self.status_footer.set_updating(False, yt_dlp_found=self.yt_dlp_info.found)
+        self._sync_action_state()
         self.log_console.append_line(f"[update] {'Success' if success else 'Notice'}: {message}")
         self.check_dependencies()
 
@@ -781,6 +798,13 @@ class MainWindow(QMainWindow):
     ) -> tuple[DownloadOptions, CommandBuilder, list[str]] | None:
         """Validate yt-dlp availability, output folder, and options before starting."""
         if not self.yt_dlp_info.found:
+            if self._dep_worker is not None and self._dep_worker.isRunning():
+                QMessageBox.information(
+                    self,
+                    "Checking Dependencies",
+                    "Still checking for yt-dlp and ffmpeg. Please try again in a moment.",
+                )
+                return None
             QMessageBox.warning(
                 self,
                 "yt-dlp Not Found",
@@ -815,11 +839,15 @@ class MainWindow(QMainWindow):
     def start_single_download(self) -> None:
         if self.mode_tabs.currentWidget() is self.batch_panel:
             # If user hits primary button while on Batch tab, start batch queue
-            if not self._single_active and not self._batch_manager.is_running:
+            if (
+                not self._single_active
+                and not self._batch_manager.is_running
+                and not self._update_active
+            ):
                 self.batch_panel._on_start_clicked()
             return
 
-        if self._single_active or self._batch_manager.is_running:
+        if self._single_active or self._batch_manager.is_running or self._update_active:
             return
 
         url = self.url_input.text().strip()
@@ -904,7 +932,12 @@ class MainWindow(QMainWindow):
         self._batch_manager.queue_finished.connect(self._on_batch_finished)
 
     def _start_batch_queue(self, items: list[QueueItem], concurrency: int) -> None:
-        if not items or self._single_active or self._batch_manager.is_running:
+        if (
+            not items
+            or self._single_active
+            or self._batch_manager.is_running
+            or self._update_active
+        ):
             return
         # Validate options once before mutating item statuses or starting batch
         prepared = self._prepare_download(items[0].url)

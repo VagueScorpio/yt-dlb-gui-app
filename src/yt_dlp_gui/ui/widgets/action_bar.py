@@ -100,8 +100,9 @@ class ActionFooterBar(QFrame):
         batch_running: bool,
         on_batch_tab: bool,
         batch_stop_enabled: bool,
+        update_active: bool = False,
     ) -> None:
-        self.download_btn.setEnabled(not (single_running or batch_running))
+        self.download_btn.setEnabled(not (single_running or batch_running or update_active))
         self.download_btn.setText("Start Queue" if on_batch_tab else "Download")
         if batch_running:
             self.stop_single_btn.setEnabled(batch_stop_enabled)

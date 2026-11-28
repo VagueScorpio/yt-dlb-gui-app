@@ -289,3 +289,56 @@ def test_close_event_survives_unwritable_config(qtbot, tmp_path: Path, monkeypat
     monkeypatch.setattr(win.config_store, "save", broken_save)
     # Must not raise unhandled OSError (F-006)
     win.close()
+
+
+def test_update_and_download_mutual_exclusion(qtbot, tmp_path: Path, monkeypatch) -> None:
+    win = _make_window(qtbot, tmp_path)
+    slow_upd = _make_mock_yt_dlp(
+        tmp_path,
+        name="slow-update-yt-dlp",
+        monkeypatch=monkeypatch,
+        body="import time\nprint('Updating yt-dlp...', flush=True)\ntime.sleep(0.25)\nprint('yt-dlp is up to date', flush=True)\n",
+    )
+    win.yt_dlp_info = DependencyInfo(name="yt-dlp", path=str(slow_upd), version="2026.05.12")
+    win._sync_action_state()
+
+    # Prevent post-update recheck from touching system PATH binaries
+    monkeypatch.setattr(win, "check_dependencies", lambda: None)
+
+    win.run_yt_dlp_update()
+    assert win._update_active is True
+    assert win.download_btn.isEnabled() is False
+    assert win.batch_panel.start_queue_btn.isEnabled() is False
+    assert win.update_yt_dlp_btn.isEnabled() is False
+
+    # Starting a single download while update is running must be ignored
+    win.url_input.setText("https://example.com/watch?v=blocked")
+    win.start_single_download()
+    assert win._single_active is False
+
+    qtbot.waitUntil(lambda: not win._update_active, timeout=5000)
+    assert win.download_btn.isEnabled() is True
+    assert win.batch_panel.start_queue_btn.isEnabled() is True
+    assert win.update_yt_dlp_btn.isEnabled() is True
+
+
+def test_prepare_download_shows_checking_message_during_startup_probe(
+    qtbot, tmp_path: Path, monkeypatch
+) -> None:
+    win = _make_window(qtbot, tmp_path)
+    infos: list[tuple[str, str]] = []
+    warnings: list[tuple[str, str]] = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, title, msg: infos.append((title, msg)))
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, title, msg: warnings.append((title, msg)))
+
+    class _RunningDepWorker:
+        def isRunning(self) -> bool:
+            return True
+
+    win._dep_worker = _RunningDepWorker()  # type: ignore[assignment]
+    result = win._prepare_download("https://example.com/v")
+    assert result is None
+    assert len(infos) == 1 and infos[0][0] == "Checking Dependencies"
+    assert warnings == []
+    win._dep_worker = None
+

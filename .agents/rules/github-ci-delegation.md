@@ -1,15 +1,15 @@
 ---
 description: |
-  Delegates all PySide6/Qt headless GUI tests (QT_QPA_PLATFORM=offscreen pytest) and PyInstaller binary builds (.spec files) to GitHub Actions CI across Linux and Windows runners. Use this rule whenever verifying GUI changes, checking PyInstaller bundle exclusions, or preparing a Pull Request for merge in a cloud sandbox where X11, OpenGL, PySide6, and desktop build dependencies are absent or should not be installed locally.
+  Delegates PySide6/Qt headless GUI tests (QT_QPA_PLATFORM=offscreen pytest) on the main source branch to GitHub Actions CI across Linux and Windows runners. Use this rule whenever verifying GUI changes or preparing changes for main in a cloud sandbox where X11, OpenGL, and PySide6 are absent or should not be installed locally.
 ---
 
-# GUI Testing & PyInstaller Build Policy
+# GUI Testing Policy (`main` Source Branch)
 
-- **Never run `pytest` (for GUI/Qt tests) or `pyinstaller` locally** inside this sandbox/cloud container. Do not install X11, OpenGL, `PySide6`, `pytest-qt`, or `pyinstaller` in the local environment to verify GUI changes.
-- **Delegate verification to GitHub Actions:** All `QT_QPA_PLATFORM=offscreen pytest` suites and `PyInstaller` `.spec` builds are executed automatically on GitHub's Linux and Windows runners via `.github/workflows/build-and-test.yml`.
-- **Pre-merge workflow:**
-  1. Ensure `.github/workflows/build-and-test.yml` exists on the active feature branch (if missing, create or merge it from `main`).
-  2. Commit and push all code, test, and `.spec` changes to the remote feature branch on GitHub.
-  3. If `gh` CLI is authenticated, run `gh pr checks --watch` (or `gh run watch`) to monitor the `ubuntu-latest` and `windows-latest` jobs.
-  4. If `gh` CLI is unavailable, **pause before merging** and ask the user to confirm that the GitHub Actions checks passed on the Pull Request.
-- **Never merge a PR** into `main` until both Linux and Windows GitHub Actions verification jobs pass.
+- **`main` is source-only:** This branch is exclusively for the source-cloned/runnable Python version of the application.
+- **Never run GUI/Qt `pytest` locally** inside this sandbox/cloud container. Do not install X11, OpenGL, `PySide6`, or `pytest-qt` in the local environment to verify GUI changes.
+- **Delegate GUI verification to GitHub Actions:** The full `QT_QPA_PLATFORM=offscreen pytest -v` suite is executed automatically on GitHub's Linux (`ubuntu-latest`) and Windows (`windows-latest`) runners via `.github/workflows/build-and-test.yml` for `branches: [ main ]`.
+- **Verification workflow:**
+  1. Ensure `.github/workflows/build-and-test.yml` targets `branches: [ main ]` and runs the Python source test suite.
+  2. Commit and push code and test changes to GitHub.
+  3. If `gh` CLI is authenticated, run `gh run watch` (or `gh pr checks --watch`) to confirm both `Build & Test (ubuntu-latest)` and `Build & Test (windows-latest)` pass.
+  4. If `gh` CLI is unavailable, **pause before finalizing** and ask the user to confirm that the GitHub Actions checks passed.
