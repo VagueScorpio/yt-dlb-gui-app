@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import threading
+from collections import deque
 
 from PySide6.QtCore import QObject, QThread, Signal
 
@@ -373,7 +374,7 @@ class BatchDownloadManager(QObject):
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._pending: list[QueueItem] = []
+        self._pending: deque[QueueItem] = deque()
         self._active_workers: dict[str, DownloadTaskWorker] = {}
         self._finishing_workers: set[DownloadTaskWorker] = set()
         self._options: DownloadOptions | None = None
@@ -403,7 +404,7 @@ class BatchDownloadManager(QObject):
     ) -> None:
         if self.is_running:
             return
-        self._pending = list(items)
+        self._pending = deque(items)
         self._options = options
         self._builder = builder
         self._max_concurrency = max(1, min(3, max_concurrency))
@@ -424,7 +425,7 @@ class BatchDownloadManager(QObject):
         self._stopping = True
         # Mark remaining pending items as stopped
         while self._pending:
-            item = self._pending.pop(0)
+            item = self._pending.popleft()
             self._stopped_count += 1
             self.item_status_changed.emit(item.id, QueueItemStatus.STOPPED, "Stopped")
         if not self._active_workers:
@@ -451,7 +452,7 @@ class BatchDownloadManager(QObject):
             and self._pending
             and not self._stopping
         ):
-            item = self._pending.pop(0)
+            item = self._pending.popleft()
             try:
                 cmd = self._builder.build(
                     self._options,
@@ -474,8 +475,8 @@ class BatchDownloadManager(QObject):
                 parent=self,
             )
             worker.log_line.connect(self._on_worker_log)
-            worker.progress_updated.connect(self._on_worker_progress)
-            worker.title_detected.connect(self._on_worker_title)
+            worker.progress_updated.connect(self.item_progress_changed)
+            worker.title_detected.connect(self.item_title_changed)
             worker.task_finished.connect(self._on_worker_finished)
             worker.finished.connect(lambda w=worker: self._cleanup_worker(w))
             self._active_workers[item.id] = worker
@@ -496,12 +497,6 @@ class BatchDownloadManager(QObject):
 
     def _on_worker_log(self, task_id: str, line: str) -> None:
         self.log_line.emit(f"[{task_id[:6]}] {line}")
-
-    def _on_worker_progress(self, task_id: str, percent: float, detail: str) -> None:
-        self.item_progress_changed.emit(task_id, percent, detail)
-
-    def _on_worker_title(self, task_id: str, title: str) -> None:
-        self.item_title_changed.emit(task_id, title)
 
     def _on_worker_finished(
         self, task_id: str, exit_code: int, cancelled: bool, error_msg: str

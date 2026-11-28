@@ -44,7 +44,7 @@ class AdvancedOptionsPanel(QWidget):
             "Clears strict height caps for vertical/non-standard social videos, "
             "sets Uploader - Title filename template, and enables browser cookies."
         )
-        self.social_mode_btn.toggled.connect(self._on_social_toggled)
+        self.social_mode_btn.toggled.connect(self.social_mode_toggled)
         preset_row.addWidget(self.social_mode_btn)
 
         self.use_system_config_cb = QCheckBox("Use System yt-dlp Config")
@@ -179,9 +179,6 @@ class AdvancedOptionsPanel(QWidget):
     def _on_playlist_toggled(self, checked: bool) -> None:
         self.playlist_range_edit.setEnabled(checked)
         self.options_changed.emit()
-
-    def _on_social_toggled(self, checked: bool) -> None:
-        self.social_mode_toggled.emit(checked)
 
     def current_cookie_source(self) -> BrowserCookieSource:
         val = self.cookies_combo.currentData()
