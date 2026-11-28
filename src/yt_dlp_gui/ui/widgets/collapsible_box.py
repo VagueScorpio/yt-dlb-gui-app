@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFrame, QPushButton, QVBoxLayout, QWidget
 
 
 class CollapsibleBox(QWidget):
     """A clean collapsible container with a clickable header bar."""
-
-    toggled = Signal(bool)
 
     def __init__(
         self,
@@ -56,7 +53,6 @@ class CollapsibleBox(QWidget):
         self.toggle_button.setChecked(expanded)
         self.content_frame.setVisible(expanded)
         self._update_header_text()
-        self.toggled.emit(expanded)
 
     def _update_header_text(self) -> None:
         arrow = "▾" if self._expanded else "▸"
