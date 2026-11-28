@@ -27,3 +27,6 @@ htmlcov/
 *.swo
 .DS_Store
 Thumbs.db
+
+# Audit pre-edit backups
+audit/backup/

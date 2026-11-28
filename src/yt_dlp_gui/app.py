@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sys
-from typing import Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
@@ -12,7 +11,7 @@ from yt_dlp_gui import APP_NAME, __version__
 from yt_dlp_gui.ui.main_window import MainWindow
 
 
-def create_application(argv: Optional[list[str]] = None) -> QApplication:
+def create_application(argv: list[str] | None = None) -> QApplication:
     """Create and configure the Qt6 QApplication instance."""
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
@@ -24,7 +23,7 @@ def create_application(argv: Optional[list[str]] = None) -> QApplication:
     return app
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     app = create_application(argv)
     window = MainWindow()
     window.show()

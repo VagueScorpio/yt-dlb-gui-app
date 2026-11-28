@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFrame, QPushButton, QVBoxLayout, QWidget
 
@@ -18,7 +16,7 @@ class CollapsibleBox(QWidget):
         title: str,
         *,
         expanded: bool = False,
-        parent: Optional[QWidget] = None,
+        parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._title = title
@@ -52,6 +50,8 @@ class CollapsibleBox(QWidget):
         return self._expanded
 
     def set_expanded(self, expanded: bool) -> None:
+        if self._expanded == expanded:
+            return
         self._expanded = expanded
         self.toggle_button.setChecked(expanded)
         self.content_frame.setVisible(expanded)

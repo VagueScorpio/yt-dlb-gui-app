@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -26,7 +24,7 @@ class AdvancedOptionsPanel(QWidget):
     options_changed = Signal()
     social_mode_toggled = Signal(bool)
 
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._build_ui()
 
@@ -51,7 +49,8 @@ class AdvancedOptionsPanel(QWidget):
 
         self.use_system_config_cb = QCheckBox("Use System yt-dlp Config")
         self.use_system_config_cb.setToolTip(
-            "Unchecked (default) passes --ignore-config so ~/.config/yt-dlp/config "
+            "Unchecked (default) passes --ignore-config so your global yt-dlp config "
+            "(~/.config/yt-dlp/config on Linux or %APPDATA%\\yt-dlp\\config.txt on Windows) "
             "does not conflict with GUI presets."
         )
         self.use_system_config_cb.toggled.connect(self._emit_changed)
@@ -109,6 +108,9 @@ class AdvancedOptionsPanel(QWidget):
 
         self.embed_thumbnail_cb = QCheckBox("Embed Thumbnail (--embed-thumbnail)")
         self.embed_thumbnail_cb.setChecked(True)
+        self.embed_thumbnail_cb.setToolTip(
+            "Automatically omitted for WAV and WebM formats, which do not support embedded thumbnails in yt-dlp."
+        )
         self.embed_thumbnail_cb.toggled.connect(self._emit_changed)
         checks_grid.addWidget(self.embed_thumbnail_cb, 0, 0)
 
@@ -119,7 +121,7 @@ class AdvancedOptionsPanel(QWidget):
 
         self.embed_subs_cb = QCheckBox("Embed Subtitles (en.*, auto-subs)")
         self.embed_subs_cb.setToolTip(
-            "--write-subs --write-auto-subs --sub-langs \"en.*\" --embed-subs"
+            '--write-subs --write-auto-subs --sub-langs "en.*" --embed-subs'
         )
         self.embed_subs_cb.toggled.connect(self._emit_changed)
         checks_grid.addWidget(self.embed_subs_cb, 1, 0)
@@ -143,7 +145,9 @@ class AdvancedOptionsPanel(QWidget):
         playlist_row = QHBoxLayout()
         playlist_row.setSpacing(12)
 
-        self.allow_playlist_cb = QCheckBox("Allow Full Playlist (unchecked = Single Video Only --no-playlist)")
+        self.allow_playlist_cb = QCheckBox(
+            "Allow Full Playlist (unchecked = Single Video Only --no-playlist)"
+        )
         self.allow_playlist_cb.toggled.connect(self._on_playlist_toggled)
         playlist_row.addWidget(self.allow_playlist_cb)
 
@@ -178,7 +182,6 @@ class AdvancedOptionsPanel(QWidget):
 
     def _on_social_toggled(self, checked: bool) -> None:
         self.social_mode_toggled.emit(checked)
-        self.options_changed.emit()
 
     def current_cookie_source(self) -> BrowserCookieSource:
         val = self.cookies_combo.currentData()

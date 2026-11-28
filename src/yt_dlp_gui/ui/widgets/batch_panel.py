@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import uuid
 from pathlib import Path
-from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
@@ -27,6 +26,22 @@ from PySide6.QtWidgets import (
 
 from yt_dlp_gui.core.models import QueueItem, QueueItemStatus
 
+_STATUS_COLORS_DARK: dict[QueueItemStatus, QColor] = {
+    QueueItemStatus.QUEUED: QColor("#9ca3af"),
+    QueueItemStatus.DOWNLOADING: QColor("#60a5fa"),
+    QueueItemStatus.COMPLETED: QColor("#4ade80"),
+    QueueItemStatus.FAILED: QColor("#f87171"),
+    QueueItemStatus.STOPPED: QColor("#fbbf24"),
+}
+
+_STATUS_COLORS_LIGHT: dict[QueueItemStatus, QColor] = {
+    QueueItemStatus.QUEUED: QColor("#4b5563"),
+    QueueItemStatus.DOWNLOADING: QColor("#1d4ed8"),
+    QueueItemStatus.COMPLETED: QColor("#15803d"),
+    QueueItemStatus.FAILED: QColor("#b91c1c"),
+    QueueItemStatus.STOPPED: QColor("#b45309"),
+}
+
 
 class BatchQueuePanel(QWidget):
     """Multi-URL input, .txt file import, queue table, and concurrency controls."""
@@ -39,10 +54,12 @@ class BatchQueuePanel(QWidget):
     COL_STATUS = 2
     COL_PROGRESS = 3
 
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._items: dict[str, QueueItem] = {}
         self._row_by_id: dict[str, int] = {}
+        self._theme: str = "dark"
+        self._running: bool = False
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -121,7 +138,7 @@ class BatchQueuePanel(QWidget):
         self.stop_queue_btn = QPushButton("Stop Queue")
         self.stop_queue_btn.setObjectName("DangerButton")
         self.stop_queue_btn.setEnabled(False)
-        self.stop_queue_btn.clicked.connect(lambda _checked=False: self.stop_queue_requested.emit())
+        self.stop_queue_btn.clicked.connect(self._on_stop_clicked)
         controls.addWidget(self.stop_queue_btn)
 
         self.retry_failed_btn = QPushButton("Retry Failed")
@@ -140,11 +157,25 @@ class BatchQueuePanel(QWidget):
 
         root.addLayout(controls)
 
+    def _status_color(self, status: QueueItemStatus) -> QColor | None:
+        palette = _STATUS_COLORS_LIGHT if self._theme == "light" else _STATUS_COLORS_DARK
+        return palette.get(status)
+
+    def set_theme(self, theme: str) -> None:
+        self._theme = "light" if theme == "light" else "dark"
+        for item_id, row in self._row_by_id.items():
+            item = self._items.get(item_id)
+            status_cell = self.table.item(row, self.COL_STATUS)
+            if item is not None and status_cell is not None:
+                color = self._status_color(item.status)
+                if color is not None:
+                    status_cell.setForeground(color)
+
     def add_urls(self, urls: list[str]) -> int:
         """Append valid non-empty URLs to the queue table. Returns count added."""
         added = 0
         for raw in urls:
-            url = raw.strip()
+            url = raw.strip().lstrip("\ufeff").strip()
             if not url or url.startswith("#"):
                 continue
             item = QueueItem(id=uuid.uuid4().hex[:12], url=url)
@@ -169,7 +200,7 @@ class BatchQueuePanel(QWidget):
         if not file_path:
             return
         try:
-            content = Path(file_path).read_text(encoding="utf-8", errors="ignore")
+            content = Path(file_path).read_text(encoding="utf-8-sig", errors="ignore")
         except OSError as exc:
             QMessageBox.warning(self, "Import Failed", f"Could not read file:\n{exc}")
             return
@@ -190,10 +221,15 @@ class BatchQueuePanel(QWidget):
         self.table.setItem(row, self.COL_URL, url_cell)
 
         title_cell = QTableWidgetItem(item.title or "—")
+        if item.title:
+            title_cell.setToolTip(item.title)
         self.table.setItem(row, self.COL_TITLE, title_cell)
 
         status_cell = QTableWidgetItem(item.status.value)
         status_cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        color = self._status_color(item.status)
+        if color is not None:
+            status_cell.setForeground(color)
         self.table.setItem(row, self.COL_STATUS, status_cell)
 
         pbar = QProgressBar()
@@ -216,26 +252,26 @@ class BatchQueuePanel(QWidget):
         if status_cell is not None:
             status_cell.setText(status.value)
             status_cell.setToolTip(detail or status.value)
-            color = {
-                QueueItemStatus.QUEUED: QColor("#9ca3af"),
-                QueueItemStatus.DOWNLOADING: QColor("#60a5fa"),
-                QueueItemStatus.COMPLETED: QColor("#4ade80"),
-                QueueItemStatus.FAILED: QColor("#f87171"),
-                QueueItemStatus.STOPPED: QColor("#fbbf24"),
-            }.get(status)
-            if color:
+            color = self._status_color(status)
+            if color is not None:
                 status_cell.setForeground(color)
 
         pbar = self.table.cellWidget(row, self.COL_PROGRESS)
         if isinstance(pbar, QProgressBar):
             if status is QueueItemStatus.COMPLETED:
+                item.progress = 100.0
                 pbar.setValue(100)
                 pbar.setFormat("100% - Done")
+            elif status is QueueItemStatus.DOWNLOADING:
+                item.progress = 0.0
+                pbar.setValue(0)
+                pbar.setFormat(detail[:26] if detail else "Downloading...")
             elif status is QueueItemStatus.FAILED:
                 pbar.setFormat("Failed")
             elif status is QueueItemStatus.STOPPED:
                 pbar.setFormat("Stopped")
             elif status is QueueItemStatus.QUEUED:
+                item.progress = 0.0
                 pbar.setValue(0)
                 pbar.setFormat("Queued")
 
@@ -248,7 +284,7 @@ class BatchQueuePanel(QWidget):
         if isinstance(pbar, QProgressBar):
             if percent >= 0:
                 item.progress = percent
-                pbar.setValue(int(round(percent)))
+                pbar.setValue(round(percent))
                 pbar.setFormat(f"{percent:.1f}%")
             elif detail:
                 pbar.setFormat(detail[:26])
@@ -266,23 +302,56 @@ class BatchQueuePanel(QWidget):
             title_cell.setText(title)
             title_cell.setToolTip(title)
 
+    def mark_items_queued(self, items: list[QueueItem], detail: str = "Queued") -> None:
+        """Reset given items to QUEUED only after pre-flight start validation succeeds."""
+        for item in items:
+            self.update_item_status(item.id, QueueItemStatus.QUEUED, detail)
+
     def set_running(self, running: bool) -> None:
+        self._running = running
         self.start_queue_btn.setEnabled(not running)
         self.stop_queue_btn.setEnabled(running)
+        self.stop_queue_btn.setText("Stop Queue")
         self.retry_failed_btn.setEnabled(not running)
+        self.clear_completed_btn.setEnabled(not running)
         self.clear_all_btn.setEnabled(not running)
+        self.add_to_queue_btn.setEnabled(not running)
+        self.import_txt_btn.setEnabled(not running)
         self.concurrency_spin.setEnabled(not running)
+
+    def set_external_busy(self, busy: bool) -> None:
+        """Disable queue start controls when a single download is active."""
+        if self._running:
+            return
+        self.start_queue_btn.setEnabled(not busy)
+        self.retry_failed_btn.setEnabled(not busy)
 
     def get_runnable_items(self) -> list[QueueItem]:
         """Return queued or stopped items in table order."""
         ordered: list[QueueItem] = []
-        for item_id, row in sorted(self._row_by_id.items(), key=lambda kv: kv[1]):
+        for item_id, _row in sorted(self._row_by_id.items(), key=lambda kv: kv[1]):
             item = self._items[item_id]
             if item.status in (QueueItemStatus.QUEUED, QueueItemStatus.STOPPED):
                 ordered.append(item)
         return ordered
 
+    def selected_or_first_url(self) -> str:
+        """Return the currently selected row URL or the first queued URL for preview."""
+        selected = self.table.selectedItems()
+        if selected:
+            row = selected[0].row()
+            cell = self.table.item(row, self.COL_URL)
+            if cell is not None and cell.text().strip():
+                return cell.text().strip()
+        if self.table.rowCount() > 0:
+            cell = self.table.item(0, self.COL_URL)
+            if cell is not None and cell.text().strip():
+                return cell.text().strip()
+        return ""
+
     def _on_start_clicked(self) -> None:
+        if self._running:
+            return
         # Auto-add any pasted URLs still sitting in the text box
         if self.urls_input.toPlainText().strip():
             self.add_urls_from_input()
@@ -296,12 +365,18 @@ class BatchQueuePanel(QWidget):
             return
         self.start_queue_requested.emit(items, self.concurrency_spin.value())
 
+    def _on_stop_clicked(self) -> None:
+        self.stop_queue_btn.setEnabled(False)
+        self.stop_queue_btn.setText("Stopping...")
+        self.stop_queue_requested.emit()
+
     def retry_failed(self) -> None:
+        if self._running:
+            return
         failed_items: list[QueueItem] = []
-        for item_id, row in sorted(self._row_by_id.items(), key=lambda kv: kv[1]):
+        for item_id, _row in sorted(self._row_by_id.items(), key=lambda kv: kv[1]):
             item = self._items[item_id]
             if item.status in (QueueItemStatus.FAILED, QueueItemStatus.STOPPED):
-                self.update_item_status(item.id, QueueItemStatus.QUEUED, "Queued for retry")
                 failed_items.append(item)
         if not failed_items:
             QMessageBox.information(
@@ -311,25 +386,34 @@ class BatchQueuePanel(QWidget):
         self.start_queue_requested.emit(failed_items, self.concurrency_spin.value())
 
     def clear_completed(self) -> None:
-        keep = [
-            self._items[item_id]
-            for item_id, _ in sorted(self._row_by_id.items(), key=lambda kv: kv[1])
-            if self._items[item_id].status is not QueueItemStatus.COMPLETED
+        if self._running:
+            return
+        completed_rows = sorted(
+            (
+                (row, item_id)
+                for item_id, row in self._row_by_id.items()
+                if self._items[item_id].status is QueueItemStatus.COMPLETED
+            ),
+            reverse=True,
+        )
+        for row, item_id in completed_rows:
+            self.table.removeRow(row)
+            self._items.pop(item_id, None)
+            self._row_by_id.pop(item_id, None)
+
+        # Re-index surviving rows in place without recreating widgets or clobbering status labels
+        ordered_ids = [
+            item_id
+            for item_id, _old_row in sorted(self._row_by_id.items(), key=lambda kv: kv[1])
         ]
-        self._rebuild_table(keep)
+        self._row_by_id = {item_id: idx for idx, item_id in enumerate(ordered_ids)}
 
     def clear_all(self) -> None:
-        self._rebuild_table([])
-
-    def _rebuild_table(self, items: list[QueueItem]) -> None:
+        if self._running:
+            return
         self.table.setRowCount(0)
         self._items.clear()
         self._row_by_id.clear()
-        for item in items:
-            self._append_item(item)
-            self.update_item_status(item.id, item.status, item.detail)
-            if item.progress > 0:
-                self.update_item_progress(item.id, item.progress, item.detail)
 
     def total_items(self) -> int:
         return len(self._items)

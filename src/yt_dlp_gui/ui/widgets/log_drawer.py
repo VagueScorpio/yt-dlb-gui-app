@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
-from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -17,9 +14,9 @@ from PySide6.QtWidgets import (
 
 
 class LogConsoleWidget(QWidget):
-    """Read-only monospace log viewer with auto-scroll, copy, and clear actions."""
+    """Read-only monospace log viewer with smart auto-scroll, copy, and clear actions."""
 
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._build_ui()
 
@@ -55,10 +52,11 @@ class LogConsoleWidget(QWidget):
         layout.addWidget(self.console)
 
     def append_line(self, text: str) -> None:
+        sb = self.console.verticalScrollBar()
+        at_bottom = sb is None or sb.value() >= sb.maximum() - 4
         self.console.appendPlainText(text)
-        cursor = self.console.textCursor()
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-        self.console.setTextCursor(cursor)
+        if at_bottom and sb is not None:
+            sb.setValue(sb.maximum())
 
     def clear(self) -> None:
         self.console.clear()

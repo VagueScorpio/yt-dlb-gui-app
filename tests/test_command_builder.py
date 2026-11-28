@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+
 import pytest
 
-from yt_dlp_gui.core.command_builder import CommandBuilder, CommandBuilderError
+from yt_dlp_gui.core.command_builder import (
+    CommandBuilder,
+    CommandBuilderError,
+    format_command_for_display,
+)
 from yt_dlp_gui.core.models import (
     AudioFormat,
     BrowserCookieSource,
@@ -90,6 +95,7 @@ def test_best_available_no_cap_and_containers() -> None:
         SAMPLE_URL,
     )
     assert mkv_cmd[mkv_cmd.index("--merge-output-format") + 1] == "mkv"
+    assert "--embed-thumbnail" in mkv_cmd
 
     webm_cmd = builder.build(
         DownloadOptions(quality=QualityPreset.P1080, video_container=VideoContainer.WEBM),
@@ -97,19 +103,23 @@ def test_best_available_no_cap_and_containers() -> None:
     )
     assert webm_cmd[webm_cmd.index("--merge-output-format") + 1] == "webm"
     assert "[ext=webm]" in webm_cmd[webm_cmd.index("-f") + 1]
+    # WebM does not support embedded thumbnails in yt-dlp (F-009)
+    assert "--embed-thumbnail" not in webm_cmd
 
 
 @pytest.mark.parametrize(
-    ("audio_fmt", "expected_cli"),
+    ("audio_fmt", "expected_cli", "supports_thumb"),
     [
-        (AudioFormat.MP3, "mp3"),
-        (AudioFormat.M4A, "m4a"),
-        (AudioFormat.FLAC, "flac"),
-        (AudioFormat.OPUS, "opus"),
-        (AudioFormat.WAV, "wav"),
+        (AudioFormat.MP3, "mp3", True),
+        (AudioFormat.M4A, "m4a", True),
+        (AudioFormat.FLAC, "flac", True),
+        (AudioFormat.OPUS, "opus", True),
+        (AudioFormat.WAV, "wav", False),
     ],
 )
-def test_audio_mode_formats(audio_fmt: AudioFormat, expected_cli: str) -> None:
+def test_audio_mode_formats(
+    audio_fmt: AudioFormat, expected_cli: str, supports_thumb: bool
+) -> None:
     builder = CommandBuilder()
     cmd = builder.build(
         DownloadOptions(quality=QualityPreset.AUDIO_ONLY, audio_format=audio_fmt),
@@ -119,6 +129,7 @@ def test_audio_mode_formats(audio_fmt: AudioFormat, expected_cli: str) -> None:
     assert cmd[cmd.index("--audio-format") + 1] == expected_cli
     assert cmd[cmd.index("--audio-quality") + 1] == "0"
     assert "--merge-output-format" not in cmd
+    assert ("--embed-thumbnail" in cmd) is supports_thumb
 
 
 def test_advanced_flags_mapping() -> None:
@@ -177,14 +188,48 @@ def test_custom_filename_template_and_invalid_inputs() -> None:
     with pytest.raises(CommandBuilderError, match="Invalid Start Time"):
         builder.build(DownloadOptions(clip_start="not-a-time"), SAMPLE_URL)
 
+    with pytest.raises(CommandBuilderError, match="below 60"):
+        builder.build(DownloadOptions(clip_start="00:75"), SAMPLE_URL)
+
+    with pytest.raises(CommandBuilderError, match="below 60"):
+        builder.build(DownloadOptions(clip_end="01:99:99"), SAMPLE_URL)
+
+    with pytest.raises(CommandBuilderError, match="earlier than End Time"):
+        builder.build(DownloadOptions(clip_start="05:00", clip_end="01:00"), SAMPLE_URL)
+
     with pytest.raises(CommandBuilderError, match="Invalid Custom Raw Flags"):
         builder.build(DownloadOptions(custom_raw_flags='--bad "unclosed'), SAMPLE_URL)
 
 
-def test_url_starting_with_dash_gets_separator() -> None:
+def test_windows_custom_raw_flags_preserve_backslashes() -> None:
+    builder = CommandBuilder(platform_name="win32")
+    opts = DownloadOptions(
+        custom_raw_flags=r'--cookies C:\Users\Alice\cookies.txt --user-agent "My Agent"'
+    )
+    cmd = builder.build(opts, SAMPLE_URL)
+    assert cmd[cmd.index("--cookies") + 1] == r"C:\Users\Alice\cookies.txt"
+    assert cmd[cmd.index("--user-agent") + 1] == "My Agent"
+
+
+def test_windows_display_formatting_doubles_trailing_backslashes() -> None:
+    formatted = format_command_for_display(
+        ["yt-dlp", "-P", "D:\\My Videos\\", "-f", "bv*[height<=720]+ba", "https://youtu.be/x?a=1&b=2"],
+        platform_name="win32",
+    )
+    assert '"D:\\My Videos\\\\"' in formatted
+    assert '"bv*[height<=720]+ba"' in formatted
+    assert '"https://youtu.be/x?a=1&b=2"' in formatted
+
+
+def test_url_starting_with_dash_gets_single_separator() -> None:
     builder = CommandBuilder()
     cmd = builder.build(DownloadOptions(), "-weird-id")
     assert cmd[-2:] == ["--", "-weird-id"]
+
+    # Does not emit duplicate `--` if user already passed `--` in custom_raw_flags
+    cmd_dup = builder.build(DownloadOptions(custom_raw_flags="--verbose --"), "-weird-id")
+    assert cmd_dup.count("--") == 1
+    assert cmd_dup[-2:] == ["--", "-weird-id"]
 
 
 def test_preview_renders_placeholder_when_url_blank() -> None:

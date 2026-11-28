@@ -5,15 +5,15 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 # Examples:
 # [download]  42.3% of   15.20MiB at    2.45MiB/s ETA 00:03
 # [download] 100% of   15.20MiB in 00:00:06 at 2.45MiB/s
 # [download]  12.5% of ~  45.00MiB at  Unknown speed ETA Unknown
+# [download]  12.5% of ~  45.00MiB at  Unknown B/s ETA Unknown
 PROGRESS_RE = re.compile(
-    r"\[download\]\s+(?P<percent>\d+(?:\.\d+)?)%\s+of\s+~?\s*(?P<size>\S+)"
-    r"(?:.*?\bat\s+(?P<speed>\S+(?:\s+speed)?))?"
+    r"^\[download\]\s+(?P<percent>\d+(?:\.\d+)?)%\s+of\s+~?\s*(?P<size>\S+)"
+    r"(?:.*?\bat\s+(?P<speed>\S+(?:\s+(?:speed|B/s))?))?"
     r"(?:.*?\bETA\s+(?P<eta>\S+))?"
 )
 
@@ -26,38 +26,39 @@ EXTRACT_AUDIO_RE = re.compile(r"^\[ExtractAudio\]\s+Destination:\s+(?P<path>.+)$
 PLAYLIST_ITEM_RE = re.compile(
     r"^\[download\]\s+Downloading item\s+(?P<index>\d+)\s+of\s+(?P<total>\d+)"
 )
+_FORMAT_SUFFIX_RE = re.compile(r"\.f(?:hls-)?\d+(?:-[A-Za-z0-9_]+)?\.[^.]+$")
 
 
 @dataclass
 class ProgressEvent:
     """Structured event parsed from a single yt-dlp output line."""
 
-    percent: Optional[float] = None
-    speed: Optional[str] = None
-    eta: Optional[str] = None
-    size: Optional[str] = None
-    phase: Optional[str] = None
-    detected_title: Optional[str] = None
-    detail: Optional[str] = None
+    percent: float | None = None
+    speed: str | None = None
+    eta: str | None = None
+    size: str | None = None
+    phase: str | None = None
+    detected_title: str | None = None
+    detail: str | None = None
 
 
 def _title_from_path(raw_path: str) -> str:
     """Derive a clean display title from an output file path."""
     name = Path(raw_path.strip().strip('"')).name
-    # Strip trailing format suffix like .f137.mp4 or .mp4
-    stem = re.sub(r"\.f\d+\.[^.]+$", "", name)
+    # Strip trailing format suffix like .f137.mp4, .f251-drc.webm, .fhls-1080.mp4, or .mp4
+    stem = _FORMAT_SUFFIX_RE.sub("", name)
     if stem == name:
         stem = Path(name).stem
     return stem.strip() or name
 
 
-def parse_yt_dlp_line(line: str) -> Optional[ProgressEvent]:
+def parse_yt_dlp_line(line: str) -> ProgressEvent | None:
     """Parse a line of yt-dlp output into a ProgressEvent if it carries status info."""
     stripped = line.strip()
     if not stripped:
         return None
 
-    m = PROGRESS_RE.search(stripped)
+    m = PROGRESS_RE.match(stripped)
     if m:
         percent = min(100.0, max(0.0, float(m.group("percent"))))
         size = m.group("size")
@@ -131,7 +132,7 @@ def parse_yt_dlp_line(line: str) -> Optional[ProgressEvent]:
         return ProgressEvent(phase="Post-processing", detail="Embedding metadata...")
     if stripped.startswith("[SponsorBlock]"):
         return ProgressEvent(phase="Post-processing", detail="Applying SponsorBlock...")
-    if stripped.startswith("[SubtitlesConvertor]") or stripped.startswith("[EmbedSubtitle]"):
+    if stripped.startswith(("[SubtitlesConvertor]", "[EmbedSubtitle]")):
         return ProgressEvent(phase="Post-processing", detail="Processing subtitles...")
 
     return None

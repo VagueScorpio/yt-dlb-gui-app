@@ -6,8 +6,11 @@ import stat
 import sys
 from pathlib import Path
 
+from PySide6.QtWidgets import QMessageBox, QProgressBar
+
 from yt_dlp_gui.core.config_store import ConfigStore
 from yt_dlp_gui.core.models import (
+    AppSettings,
     AudioFormat,
     BrowserCookieSource,
     DependencyInfo,
@@ -16,6 +19,7 @@ from yt_dlp_gui.core.models import (
     QueueItemStatus,
 )
 from yt_dlp_gui.ui.main_window import MainWindow
+from yt_dlp_gui.ui.widgets.path_override_dialog import PathOverrideDialog
 
 
 def _make_window(qtbot, tmp_path: Path) -> MainWindow:
@@ -26,21 +30,34 @@ def _make_window(qtbot, tmp_path: Path) -> MainWindow:
     return win
 
 
-def _make_mock_yt_dlp(tmp_path: Path) -> Path:
-    script = tmp_path / "mock-yt-dlp"
-    script.write_text(
-        f"#!{sys.executable}\n"
-        "import sys, time\n"
-        "url = sys.argv[-1]\n"
-        "print(f'[download] Destination: /tmp/Demo Video {url[-4:]}.f137.mp4', flush=True)\n"
-        "print('[download]  50.0% of   10.00MiB at    5.00MiB/s ETA 00:01', flush=True)\n"
-        "time.sleep(0.05)\n"
-        "print('[download] 100.0% of   10.00MiB at    5.00MiB/s ETA 00:00', flush=True)\n"
-        "if 'FAIL' in url:\n"
-        "    print('ERROR: simulated download failure', flush=True)\n"
-        "    sys.exit(1)\n",
-        encoding="utf-8",
-    )
+def _make_mock_yt_dlp(tmp_path: Path, body: str | None = None, name: str = "mock-yt-dlp") -> Path:
+    """Create a cross-platform runnable mock yt-dlp script (shebang on POSIX, .cmd on Windows)."""
+    if body is None:
+        body = (
+            "import sys, time\n"
+            "url = sys.argv[-1]\n"
+            "print(f'[download] Destination: /tmp/Demo Video {url[-4:]}.f137.mp4', flush=True)\n"
+            "print('[download]  50.0% of   10.00MiB at    5.00MiB/s ETA 00:01', flush=True)\n"
+            "time.sleep(0.05)\n"
+            "print('[download] 100.0% of   10.00MiB at    5.00MiB/s ETA 00:00', flush=True)\n"
+            "if 'FAIL' in url:\n"
+            "    print('ERROR: simulated download failure', flush=True)\n"
+            "    sys.exit(1)\n"
+        )
+
+    if sys.platform.startswith("win"):
+        py_file = tmp_path / f"{name}_impl.py"
+        py_file.write_text(body, encoding="utf-8")
+        cmd_file = tmp_path / f"{name}.cmd"
+        cmd_file.write_text(
+            f'@echo off\r\n"{sys.executable}" "{py_file}" %*\r\n',
+            encoding="utf-8",
+            newline="",
+        )
+        return cmd_file
+
+    script = tmp_path / name
+    script.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
     return script
 
@@ -79,8 +96,11 @@ def test_audio_mode_switching(qtbot, tmp_path: Path) -> None:
     assert "--merge-output-format mp4" in win.command_preview_edit.text()
 
 
-def test_social_media_mode_preset_and_restore(qtbot, tmp_path: Path) -> None:
-    win = _make_window(qtbot, tmp_path)
+def test_social_media_mode_preset_restore_and_persistence(qtbot, tmp_path: Path) -> None:
+    store = ConfigStore(config_file=tmp_path / "settings.json")
+    win = MainWindow(config_store=store, auto_check_deps=False)
+    qtbot.addWidget(win)
+
     assert win.current_quality() is QualityPreset.P720
     assert win.current_template_preset() is FilenameTemplatePreset.CLEAN_TITLE
     assert win.advanced_panel.current_cookie_source() is BrowserCookieSource.NONE
@@ -93,35 +113,124 @@ def test_social_media_mode_preset_and_restore(qtbot, tmp_path: Path) -> None:
     assert "--cookies-from-browser firefox" in win.command_preview_edit.text()
     assert "height<=" not in win.command_preview_edit.text()
 
-    # Toggle OFF -> restores previous settings
-    win.advanced_panel.social_mode_btn.setChecked(False)
-    assert win.current_quality() is QualityPreset.P720
-    assert win.current_template_preset() is FilenameTemplatePreset.CLEAN_TITLE
-    assert win.advanced_panel.current_cookie_source() is BrowserCookieSource.NONE
+    # Persist while social mode is ON, reload into a fresh window, and verify restore works (F-004)
+    store.save(win.collect_settings())
+    win2 = MainWindow(config_store=store, auto_check_deps=False)
+    qtbot.addWidget(win2)
+    assert win2.advanced_panel.social_mode_btn.isChecked() is True
+    assert win2.current_quality() is QualityPreset.BEST
+
+    win2.advanced_panel.social_mode_btn.setChecked(False)
+    assert win2.current_quality() is QualityPreset.P720
+    assert win2.current_template_preset() is FilenameTemplatePreset.CLEAN_TITLE
+    assert win2.advanced_panel.current_cookie_source() is BrowserCookieSource.NONE
+
+    # Saved custom settings with social_media_mode=True must NOT be overwritten on startup (F-004)
+    store.save(
+        AppSettings(
+            output_dir=str(tmp_path / "dl"),
+            social_media_mode=True,
+            quality=QualityPreset.P1080.value,
+            filename_preset=FilenameTemplatePreset.TITLE_VIDEO_ID.value,
+            extract_audio=True,
+            cookies_browser=BrowserCookieSource.CHROME.value,
+        )
+    )
+    win3 = MainWindow(config_store=store, auto_check_deps=False)
+    qtbot.addWidget(win3)
+    assert win3.current_quality() is QualityPreset.P1080
+    assert win3.current_template_preset() is FilenameTemplatePreset.TITLE_VIDEO_ID
+    assert win3.audio_extract_cb.isChecked() is True
+    assert win3.advanced_panel.current_cookie_source() is BrowserCookieSource.CHROME
 
 
-def test_single_download_end_to_end(qtbot, tmp_path: Path) -> None:
+def test_fallback_ffmpeg_passes_ffmpeg_location(qtbot, tmp_path: Path) -> None:
+    win = _make_window(qtbot, tmp_path)
+    win.yt_dlp_info = DependencyInfo(name="yt-dlp", path="/usr/bin/yt-dlp", in_path=True)
+    win.ffmpeg_info = DependencyInfo(
+        name="ffmpeg", path="/opt/custom/ffmpeg", is_override=False, in_path=False
+    )
+    builder = win.create_command_builder(for_preview=False)
+    cmd = builder.build(win.build_options(), "https://example.com/v")
+    assert "--ffmpeg-location" in cmd
+    assert cmd[cmd.index("--ffmpeg-location") + 1] == "/opt/custom/ffmpeg"
+
+
+def test_single_download_end_to_end_and_cancellation(qtbot, tmp_path: Path) -> None:
     win = _make_window(qtbot, tmp_path)
     mock_bin = _make_mock_yt_dlp(tmp_path)
     win.yt_dlp_info = DependencyInfo(name="yt-dlp", path=str(mock_bin), version="2026.05.12")
     win.url_input.setText("https://example.com/watch?v=1234")
 
     win.start_single_download()
+    # Mutual exclusion: batch start is disabled while single download runs (F-013)
+    assert win.batch_panel.start_queue_btn.isEnabled() is False
     qtbot.waitUntil(lambda: win.download_btn.isEnabled(), timeout=5000)
 
     assert win.single_progress_bar.value() == 100
     assert "Download complete" in win.single_status_label.text()
     assert "100.0%" in win.log_console.console.toPlainText()
+    assert win.batch_panel.start_queue_btn.isEnabled() is True
+
+    # Test cancellation on a slow mock script (F-007)
+    slow_bin = _make_mock_yt_dlp(
+        tmp_path,
+        name="slow-yt-dlp",
+        body=(
+            "import time\n"
+            "print('[download]  10.0% of   10.00MiB at    1.00MiB/s ETA 00:09', flush=True)\n"
+            "time.sleep(10)\n"
+        ),
+    )
+    win.yt_dlp_info = DependencyInfo(name="yt-dlp", path=str(slow_bin), version="2026.05.12")
+    win.start_single_download()
+    qtbot.waitUntil(lambda: "10.0%" in win.log_console.console.toPlainText(), timeout=3000)
+    win.stop_single_download()
+    qtbot.waitUntil(lambda: win.download_btn.isEnabled(), timeout=5000)
+    assert win.single_progress_bar.format() == "Stopped"
 
 
-def test_batch_queue_concurrent_execution_and_retry(qtbot, tmp_path: Path) -> None:
+def test_batch_queue_concurrent_execution_clear_and_retry(qtbot, tmp_path: Path) -> None:
     win = _make_window(qtbot, tmp_path)
-    mock_bin = _make_mock_yt_dlp(tmp_path)
+    flag_file = tmp_path / "allow_retry_success.flag"
+    active_dir = tmp_path / "active"
+    active_dir.mkdir()
+    peak_file = tmp_path / "peak_concurrency.txt"
+
+    mock_bin = _make_mock_yt_dlp(
+        tmp_path,
+        name="batch-yt-dlp",
+        body=(
+            "import os, sys, time\n"
+            "from pathlib import Path\n"
+            f"active_dir = Path({str(active_dir)!r})\n"
+            f"peak_file = Path({str(peak_file)!r})\n"
+            f"flag_file = Path({str(flag_file)!r})\n"
+            "url = sys.argv[-1]\n"
+            "marker = active_dir / f'{os.getpid()}_{time.time_ns()}'\n"
+            "marker.write_text('1', encoding='utf-8')\n"
+            "try:\n"
+            "    cur = len(list(active_dir.iterdir()))\n"
+            "    prev = int(peak_file.read_text(encoding='utf-8')) if peak_file.exists() else 0\n"
+            "    if cur > prev:\n"
+            "        peak_file.write_text(str(cur), encoding='utf-8')\n"
+            "    print(f'[download] Destination: /tmp/Demo Video {url[-4:]}.f251-drc.webm', flush=True)\n"
+            "    print('[download]  50.0% of   10.00MiB at    5.00MiB/s ETA 00:01', flush=True)\n"
+            "    time.sleep(0.2)\n"
+            "    if 'FAIL' in url and not flag_file.exists():\n"
+            "        print('ERROR: simulated download failure', flush=True)\n"
+            "        sys.exit(1)\n"
+            "    print('[download] 100.0% of   10.00MiB at    5.00MiB/s ETA 00:00', flush=True)\n"
+            "finally:\n"
+            "    marker.unlink(missing_ok=True)\n"
+        ),
+    )
     win.yt_dlp_info = DependencyInfo(name="yt-dlp", path=str(mock_bin), version="2026.05.12")
 
+    # Include UTF-8 BOM on line 1 (F-024)
     win.batch_panel.urls_input.setPlainText(
-        "# comment line\n"
-        "https://example.com/ok_0001\n"
+        "\ufeff# comment line\n"
+        "\ufeffhttps://example.com/ok_0001\n"
         "\n"
         "https://example.com/FAIL_02\n"
         "https://example.com/ok_0003\n"
@@ -132,16 +241,59 @@ def test_batch_queue_concurrent_execution_and_retry(qtbot, tmp_path: Path) -> No
 
     win.batch_panel.concurrency_spin.setValue(2)
     win.batch_panel._on_start_clicked()
+    assert win.download_btn.isEnabled() is False
+    assert win.batch_panel.clear_completed_btn.isEnabled() is False
+
     qtbot.waitUntil(lambda: not win._batch_manager.is_running, timeout=8000)
+
+    assert int(peak_file.read_text(encoding="utf-8")) >= 2
 
     statuses = [item.status for item in win.batch_panel._items.values()]
     assert statuses.count(QueueItemStatus.COMPLETED) == 2
     assert statuses.count(QueueItemStatus.FAILED) == 1
 
-    # Titles were detected from mock yt-dlp output
+    # Titles stripped `.f251-drc.webm` cleanly
     titles = [item.title for item in win.batch_panel._items.values()]
-    assert any("Demo Video" in t for t in titles)
+    assert all("Demo Video" in t and ".f251-drc" not in t for t in titles)
 
-    # Clear completed leaves only the failed item
+    # Clear completed leaves only the failed item AND preserves its "Failed" progress label (F-022)
     win.batch_panel.clear_completed()
     assert win.batch_panel.total_items() == 1
+    pbar = win.batch_panel.table.cellWidget(0, win.batch_panel.COL_PROGRESS)
+    assert isinstance(pbar, QProgressBar)
+    assert pbar.format() == "Failed"
+
+    # Now allow retry to succeed and exercise retry_failed() end-to-end (F-031)
+    flag_file.write_text("ok", encoding="utf-8")
+    win.batch_panel.retry_failed()
+    qtbot.waitUntil(lambda: not win._batch_manager.is_running, timeout=8000)
+    remaining = list(win.batch_panel._items.values())
+    assert len(remaining) == 1
+    assert remaining[0].status is QueueItemStatus.COMPLETED
+
+
+def test_path_override_dialog_validation(qtbot, tmp_path: Path, monkeypatch) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, msg: warnings.append(msg))
+
+    dlg = PathOverrideDialog(yt_dlp_override="/nonexistent/does-not-exist")
+    qtbot.addWidget(dlg)
+    dlg.accept()
+    assert len(warnings) == 1
+    assert dlg.result() == 0  # Rejected
+
+    valid_bin = _make_mock_yt_dlp(tmp_path, name="valid-yt")
+    dlg.yt_dlp_edit.setText(str(valid_bin))
+    dlg.accept()
+    assert dlg.result() == 1  # Accepted
+
+
+def test_close_event_survives_unwritable_config(qtbot, tmp_path: Path, monkeypatch) -> None:
+    win = _make_window(qtbot, tmp_path)
+
+    def broken_save(_settings):
+        raise OSError("Read-only filesystem")
+
+    monkeypatch.setattr(win.config_store, "save", broken_save)
+    # Must not raise unhandled OSError (F-006)
+    win.close()

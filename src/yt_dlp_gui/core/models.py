@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
-from typing import Optional
 
 
 class QualityPreset(str, Enum):
@@ -18,15 +17,18 @@ class QualityPreset(str, Enum):
     AUDIO_ONLY = "Audio Only"
 
     @property
-    def max_height(self) -> Optional[int]:
-        return {
-            QualityPreset.P2160: 2160,
-            QualityPreset.P1440: 1440,
-            QualityPreset.P1080: 1080,
-            QualityPreset.P720: 720,
-            QualityPreset.P480: 480,
-            QualityPreset.P360: 360,
-        }.get(self)
+    def max_height(self) -> int | None:
+        return _QUALITY_MAX_HEIGHT.get(self)
+
+
+_QUALITY_MAX_HEIGHT: dict[QualityPreset, int] = {
+    QualityPreset.P2160: 2160,
+    QualityPreset.P1440: 1440,
+    QualityPreset.P1080: 1080,
+    QualityPreset.P720: 720,
+    QualityPreset.P480: 480,
+    QualityPreset.P360: 360,
+}
 
 
 class VideoContainer(str, Enum):
@@ -53,13 +55,16 @@ class FilenameTemplatePreset(str, Enum):
 
     @property
     def template(self) -> str:
-        return {
-            FilenameTemplatePreset.CLEAN_TITLE: "%(title)s.%(ext)s",
-            FilenameTemplatePreset.UPLOADER_TITLE: "%(uploader)s - %(title).80s.%(ext)s",
-            FilenameTemplatePreset.PLAYLIST_NUMBERED: "%(playlist_title)s/%(playlist_index)s - %(title)s.%(ext)s",
-            FilenameTemplatePreset.TITLE_VIDEO_ID: "%(title)s [%(id)s].%(ext)s",
-            FilenameTemplatePreset.CUSTOM: "%(title)s.%(ext)s",
-        }[self]
+        return _FILENAME_TEMPLATES[self]
+
+
+_FILENAME_TEMPLATES: dict[FilenameTemplatePreset, str] = {
+    FilenameTemplatePreset.CLEAN_TITLE: "%(title)s.%(ext)s",
+    FilenameTemplatePreset.UPLOADER_TITLE: "%(uploader)s - %(title).80s.%(ext)s",
+    FilenameTemplatePreset.PLAYLIST_NUMBERED: "%(playlist_title)s/%(playlist_index)s - %(title)s.%(ext)s",
+    FilenameTemplatePreset.TITLE_VIDEO_ID: "%(title)s [%(id)s].%(ext)s",
+    FilenameTemplatePreset.CUSTOM: "%(title)s.%(ext)s",
+}
 
 
 class BrowserCookieSource(str, Enum):
@@ -70,7 +75,7 @@ class BrowserCookieSource(str, Enum):
     EDGE = "Edge"
 
     @property
-    def cli_value(self) -> Optional[str]:
+    def cli_value(self) -> str | None:
         if self is BrowserCookieSource.NONE:
             return None
         return self.value.lower()
@@ -82,7 +87,7 @@ class SponsorBlockMode(str, Enum):
     REMOVE_ALL = "Remove All Segments (Sponsors, Intros, Outros, Self-Promo)"
 
     @property
-    def cli_value(self) -> Optional[str]:
+    def cli_value(self) -> str | None:
         if self is SponsorBlockMode.SPONSORS_ONLY:
             return "sponsor"
         if self is SponsorBlockMode.REMOVE_ALL:
@@ -149,9 +154,10 @@ class DependencyInfo:
     """Discovery status for an external CLI tool (yt-dlp or ffmpeg)."""
 
     name: str
-    path: Optional[str] = None
-    version: Optional[str] = None
+    path: str | None = None
+    version: str | None = None
     is_override: bool = False
+    in_path: bool = True
 
     @property
     def found(self) -> bool:
@@ -168,7 +174,6 @@ class QueueItem:
     status: QueueItemStatus = QueueItemStatus.QUEUED
     progress: float = 0.0
     detail: str = ""
-    error_message: str = ""
 
 
 @dataclass
@@ -200,4 +205,8 @@ class AppSettings:
     theme: str = "dark"
     window_width: int = 980
     window_height: int = 780
-    extra: dict = field(default_factory=dict)
+    # Saved pre-Social-Media-Mode snapshot so toggling off works across restarts
+    social_saved_quality: str = ""
+    social_saved_filename_preset: str = ""
+    social_saved_cookies_browser: str = ""
+    social_saved_extract_audio: bool = False
