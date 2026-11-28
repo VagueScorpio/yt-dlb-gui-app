@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import subprocess
 import sys
 import tempfile
 from dataclasses import asdict, fields
 from pathlib import Path
 
+from yt_dlp_gui.core.command_builder import CommandBuilderError, tokenize_cli_flags
 from yt_dlp_gui.core.models import AppSettings
+
+_APP_SETTINGS_FIELDS = frozenset(f.name for f in fields(AppSettings))
 
 
 def get_app_config_dir(platform_name: str | None = None) -> Path:
@@ -112,18 +114,10 @@ def _tokenize_config_line(line: str, *, platform_name: str | None = None) -> lis
     cleaned = _strip_inline_comment(line).strip()
     if not cleaned:
         return []
-    plat = platform_name or sys.platform
-    is_win = plat.startswith("win")
     try:
-        tokens = shlex.split(cleaned, comments=False, posix=not is_win)
-    except ValueError:
-        tokens = cleaned.split()
-    if is_win:
-        return [
-            tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'") else tok
-            for tok in tokens
-        ]
-    return tokens
+        return tokenize_cli_flags(cleaned, platform_name=platform_name)
+    except CommandBuilderError:
+        return cleaned.split()
 
 
 def _extract_path_from_config_text(
@@ -206,32 +200,21 @@ def open_folder_in_file_manager(path: str | Path) -> None:
     target = ensure_directory(path)
     if sys.platform.startswith("win"):
         os.startfile(str(target))  # type: ignore[attr-defined]
-    elif sys.platform == "darwin":
-        subprocess.Popen(
-            ["open", str(target)],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-    else:
-        subprocess.Popen(
-            ["xdg-open", str(target)],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        return
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    subprocess.Popen(
+        [opener, str(target)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
 
 
 def _is_compatible_type(value: object, default_value: object) -> bool:
-    if isinstance(default_value, bool):
-        return isinstance(value, bool)
-    if isinstance(default_value, int):
-        return isinstance(value, int) and not isinstance(value, bool)
-    if isinstance(default_value, str):
-        return isinstance(value, str)
-    return isinstance(value, type(default_value))
+    return isinstance(value, type(default_value)) and (
+        isinstance(default_value, bool) or not isinstance(value, bool)
+    )
 
 
 class ConfigStore:
@@ -248,12 +231,10 @@ class ConfigStore:
             try:
                 raw = json.loads(self.config_file.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
-                    valid_fields = {f.name for f in fields(AppSettings)}
                     for key, value in raw.items():
-                        if key not in valid_fields:
-                            continue
-                        default_val = getattr(settings, key)
-                        if _is_compatible_type(value, default_val):
+                        if key in _APP_SETTINGS_FIELDS and _is_compatible_type(
+                            value, getattr(settings, key)
+                        ):
                             setattr(settings, key, value)
             except (OSError, ValueError, TypeError):
                 pass

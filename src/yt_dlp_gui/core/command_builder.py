@@ -38,13 +38,10 @@ def tokenize_cli_flags(raw_flags: str, *, platform_name: str | None = None) -> l
         return tokens
 
     # With posix=False, shlex keeps outer matching quotes on tokens; strip them cleanly.
-    cleaned: list[str] = []
-    for tok in tokens:
-        if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'"):
-            cleaned.append(tok[1:-1])
-        else:
-            cleaned.append(tok)
-    return cleaned
+    return [
+        tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'") else tok
+        for tok in tokens
+    ]
 
 
 def _parse_timestamp_seconds(value: str, label: str) -> float:
