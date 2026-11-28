@@ -6,7 +6,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from PySide6.QtCore import Qt, QThread, QTimer
+from PySide6.QtCore import QThread, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMessageBox,
-    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -56,11 +55,14 @@ from yt_dlp_gui.core.runner import (
 )
 from yt_dlp_gui.ui.theme import get_stylesheet
 from yt_dlp_gui.ui.widgets import set_combo_by_data
+from yt_dlp_gui.ui.widgets.action_bar import ActionFooterBar
 from yt_dlp_gui.ui.widgets.advanced_panel import AdvancedOptionsPanel
 from yt_dlp_gui.ui.widgets.batch_panel import BatchQueuePanel
 from yt_dlp_gui.ui.widgets.collapsible_box import CollapsibleBox
 from yt_dlp_gui.ui.widgets.log_drawer import LogConsoleWidget
 from yt_dlp_gui.ui.widgets.path_override_dialog import PathOverrideDialog
+from yt_dlp_gui.ui.widgets.single_panel import SingleDownloadPanel
+from yt_dlp_gui.ui.widgets.status_footer import StatusFooterBar
 
 SocialSavedState = tuple[QualityPreset, FilenameTemplatePreset, BrowserCookieSource, bool]
 _DEFAULT_PRE_SOCIAL_STATE: SocialSavedState = (
@@ -101,10 +103,6 @@ class MainWindow(QMainWindow):
         self._selected_audio_format: AudioFormat = AudioFormat.MP3
         self._social_saved_state: SocialSavedState | None = None
         self._sync_depth: int = 0
-
-        self._copy_reset_timer = QTimer(self)
-        self._copy_reset_timer.setSingleShot(True)
-        self._copy_reset_timer.timeout.connect(self._reset_copy_button_label)
 
         self.setWindowTitle(f"{APP_NAME} v{__version__}")
         self.resize(self.settings.window_width, self.settings.window_height)
@@ -204,50 +202,15 @@ class MainWindow(QMainWindow):
         self.mode_tabs = QTabWidget()
 
         # Tab 1: Single URL
-        self._single_tab = QWidget()
-        s_layout = QVBoxLayout(self._single_tab)
-        s_layout.setContentsMargins(14, 12, 14, 12)
-        s_layout.setSpacing(10)
-
-        url_row = QHBoxLayout()
-        url_row.setSpacing(8)
-        self.url_input = QLineEdit()
-        self.url_input.setPlaceholderText(
-            "Paste video or playlist URL (YouTube, Instagram, X, TikTok, etc.)..."
-        )
-        self.url_input.textChanged.connect(self._refresh_command_preview)
-        self.url_input.returnPressed.connect(self.start_single_download)
-        url_row.addWidget(self.url_input, 1)
-
-        self.paste_btn = QPushButton("Paste")
-        self.paste_btn.setToolTip("Paste URL from system clipboard")
-        self.paste_btn.clicked.connect(self._paste_url)
-        url_row.addWidget(self.paste_btn)
-
-        self.clear_url_btn = QPushButton("Clear")
-        self.clear_url_btn.clicked.connect(self.url_input.clear)
-        url_row.addWidget(self.clear_url_btn)
-        s_layout.addLayout(url_row)
-
-        # Single download live progress indicator
-        prog_row = QHBoxLayout()
-        prog_row.setSpacing(10)
-        self.single_progress_bar = QProgressBar()
-        self.single_progress_bar.setRange(0, 100)
-        self.single_progress_bar.setValue(0)
-        self.single_progress_bar.setFormat("Idle")
-        prog_row.addWidget(self.single_progress_bar, 1)
-
-        self.single_status_label = QLabel("Ready")
-        self.single_status_label.setObjectName("MutedLabel")
-        self.single_status_label.setMinimumWidth(160)
-        self.single_status_label.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        )
-        prog_row.addWidget(self.single_status_label)
-        s_layout.addLayout(prog_row)
-
-        self.mode_tabs.addTab(self._single_tab, "Single URL")
+        self.single_panel = SingleDownloadPanel()
+        self.single_panel.url_changed.connect(self._refresh_command_preview)
+        self.single_panel.download_requested.connect(self.start_single_download)
+        self.url_input = self.single_panel.url_input
+        self.paste_btn = self.single_panel.paste_btn
+        self.clear_url_btn = self.single_panel.clear_url_btn
+        self.single_progress_bar = self.single_panel.single_progress_bar
+        self.single_status_label = self.single_panel.single_status_label
+        self.mode_tabs.addTab(self.single_panel, "Single URL")
 
         # Tab 2: Batch Queue
         self.batch_panel = BatchQueuePanel()
@@ -385,88 +348,29 @@ class MainWindow(QMainWindow):
 
         return card
 
-    def _build_action_section(self) -> QFrame:
-        bar = QFrame()
-        bar.setObjectName("FooterBar")
-        layout = QVBoxLayout(bar)
-        layout.setContentsMargins(16, 10, 16, 10)
-        layout.setSpacing(8)
-
-        # Live Command Preview Bar
-        preview_row = QHBoxLayout()
-        preview_row.setSpacing(8)
-
-        preview_lbl = QLabel("Command Preview:")
-        preview_lbl.setObjectName("MutedLabel")
-        preview_row.addWidget(preview_lbl)
-
-        self.command_preview_edit = QLineEdit()
-        self.command_preview_edit.setObjectName("CommandPreview")
-        self.command_preview_edit.setReadOnly(True)
-        self.command_preview_edit.setToolTip("Exact yt-dlp CLI command that will be executed")
-        preview_row.addWidget(self.command_preview_edit, 1)
-
-        self.copy_cmd_btn = QPushButton("Copy")
-        self.copy_cmd_btn.setFixedWidth(78)
-        self.copy_cmd_btn.clicked.connect(self._copy_command_preview)
-        preview_row.addWidget(self.copy_cmd_btn)
-        layout.addLayout(preview_row)
-
-        # Primary Download / Stop Buttons
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(10)
-
-        self.show_logs_btn = QPushButton("Toggle Log Drawer")
-        self.show_logs_btn.clicked.connect(
+    def _build_action_section(self) -> ActionFooterBar:
+        self.action_bar = ActionFooterBar()
+        self.action_bar.toggle_logs_clicked.connect(
             lambda: self.log_drawer.set_expanded(not self.log_drawer.is_expanded())
         )
-        btn_row.addWidget(self.show_logs_btn)
+        self.action_bar.stop_clicked.connect(self._on_pinned_stop_clicked)
+        self.action_bar.download_clicked.connect(self.start_single_download)
+        self.command_preview_edit = self.action_bar.command_preview_edit
+        self.copy_cmd_btn = self.action_bar.copy_cmd_btn
+        self.show_logs_btn = self.action_bar.show_logs_btn
+        self.stop_single_btn = self.action_bar.stop_single_btn
+        self.download_btn = self.action_bar.download_btn
+        return self.action_bar
 
-        btn_row.addStretch(1)
-
-        self.stop_single_btn = QPushButton("Stop")
-        self.stop_single_btn.setObjectName("DangerButton")
-        self.stop_single_btn.setEnabled(False)
-        self.stop_single_btn.clicked.connect(self._on_pinned_stop_clicked)
-        btn_row.addWidget(self.stop_single_btn)
-
-        self.download_btn = QPushButton("Download")
-        self.download_btn.setObjectName("PrimaryButton")
-        self.download_btn.setMinimumWidth(160)
-        self.download_btn.clicked.connect(self.start_single_download)
-        btn_row.addWidget(self.download_btn)
-
-        layout.addLayout(btn_row)
-        return bar
-
-    def _build_footer(self) -> QFrame:
-        footer = QFrame()
-        footer.setObjectName("FooterBar")
-        layout = QHBoxLayout(footer)
-        layout.setContentsMargins(16, 7, 16, 7)
-        layout.setSpacing(10)
-
-        self.yt_dlp_badge = QLabel("yt-dlp: Checking...")
-        self.yt_dlp_badge.setProperty("badge", "pending")
-        layout.addWidget(self.yt_dlp_badge)
-
-        self.ffmpeg_badge = QLabel("ffmpeg: Checking...")
-        self.ffmpeg_badge.setProperty("badge", "pending")
-        layout.addWidget(self.ffmpeg_badge)
-
-        layout.addStretch(1)
-
-        self.paths_btn = QPushButton("Paths...")
-        self.paths_btn.setToolTip("Override yt-dlp or ffmpeg binary paths")
-        self.paths_btn.clicked.connect(self._open_path_overrides)
-        layout.addWidget(self.paths_btn)
-
-        self.update_yt_dlp_btn = QPushButton("Update yt-dlp (-U)")
-        self.update_yt_dlp_btn.setToolTip("Run `yt-dlp -U` to update yt-dlp to the latest release")
-        self.update_yt_dlp_btn.clicked.connect(self.run_yt_dlp_update)
-        layout.addWidget(self.update_yt_dlp_btn)
-
-        return footer
+    def _build_footer(self) -> StatusFooterBar:
+        self.status_footer = StatusFooterBar()
+        self.status_footer.paths_clicked.connect(self._open_path_overrides)
+        self.status_footer.update_clicked.connect(self.run_yt_dlp_update)
+        self.yt_dlp_badge = self.status_footer.yt_dlp_badge
+        self.ffmpeg_badge = self.status_footer.ffmpeg_badge
+        self.paths_btn = self.status_footer.paths_btn
+        self.update_yt_dlp_btn = self.status_footer.update_yt_dlp_btn
+        return self.status_footer
 
     # ------------------------------------------------------------------
     # State & Options Synchronization
@@ -474,20 +378,12 @@ class MainWindow(QMainWindow):
     def _sync_action_state(self) -> None:
         """Keep pinned Download/Stop buttons and BatchQueuePanel mutually consistent."""
         single_running = self._single_active
-        batch_running = self._batch_manager.is_running
-        any_running = single_running or batch_running
-        on_batch_tab = self.mode_tabs.currentWidget() is self.batch_panel
-
-        self.download_btn.setEnabled(not any_running)
-        self.download_btn.setText("Start Queue" if on_batch_tab else "Download")
-
-        if batch_running:
-            self.stop_single_btn.setEnabled(self.batch_panel.stop_queue_btn.isEnabled())
-            self.stop_single_btn.setText("Stop Queue")
-        else:
-            self.stop_single_btn.setEnabled(single_running)
-            self.stop_single_btn.setText("Stop")
-
+        self.action_bar.sync_state(
+            single_running=single_running,
+            batch_running=self._batch_manager.is_running,
+            on_batch_tab=self.mode_tabs.currentWidget() is self.batch_panel,
+            batch_stop_enabled=self.batch_panel.stop_queue_btn.isEnabled(),
+        )
         self.batch_panel.set_external_busy(single_running)
 
     def _is_audio_mode(self) -> bool:
@@ -655,8 +551,7 @@ class MainWindow(QMainWindow):
         else:
             preview_url = self.url_input.text()
         preview = builder.format_preview(options, preview_url)
-        self.command_preview_edit.setText(preview)
-        self.command_preview_edit.setCursorPosition(0)
+        self.action_bar.set_preview(preview)
 
     # ------------------------------------------------------------------
     # Settings Load / Save & Theme
@@ -771,13 +666,6 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Quick Actions
     # ------------------------------------------------------------------
-    def _paste_url(self) -> None:
-        clipboard = QApplication.clipboard()
-        if clipboard is not None:
-            text = clipboard.text().strip()
-            if text:
-                self.url_input.setText(text)
-
     def _browse_folder(self) -> None:
         current = self.folder_edit.text().strip()
         selected = QFileDialog.getExistingDirectory(
@@ -797,16 +685,6 @@ class MainWindow(QMainWindow):
             open_folder_in_file_manager(folder)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Cannot Open Folder", f"Failed to open folder:\n{exc}")
-
-    def _copy_command_preview(self) -> None:
-        clipboard = QApplication.clipboard()
-        if clipboard is not None:
-            clipboard.setText(self.command_preview_edit.text())
-            self.copy_cmd_btn.setText("Copied!")
-            self._copy_reset_timer.start(1400)
-
-    def _reset_copy_button_label(self) -> None:
-        self.copy_cmd_btn.setText("Copy")
 
     # ------------------------------------------------------------------
     # Worker Lifecycle Helpers
@@ -828,8 +706,7 @@ class MainWindow(QMainWindow):
     def check_dependencies(self) -> None:
         if self._dep_worker is not None and self._dep_worker.isRunning():
             return
-        self._set_badge(self.yt_dlp_badge, "yt-dlp: Checking...", "pending")
-        self._set_badge(self.ffmpeg_badge, "ffmpeg: Checking...", "pending")
+        self.status_footer.set_checking()
 
         worker = DependencyCheckWorker(
             yt_dlp_override=self.settings.yt_dlp_path_override,
@@ -846,48 +723,10 @@ class MainWindow(QMainWindow):
     ) -> None:
         self.yt_dlp_info = yt_info
         self.ffmpeg_info = ff_info
-
-        if yt_info.found:
-            ver = f"v{yt_info.version}" if yt_info.version else "Ready"
-            self._set_badge(
-                self.yt_dlp_badge,
-                f"{yt_info.name}: {ver}",
-                "ok",
-                tooltip=f"Path: {yt_info.path}",
-            )
-            self.update_yt_dlp_btn.setEnabled(not self._update_active)
-        else:
-            self._set_badge(
-                self.yt_dlp_badge,
-                f"{yt_info.name}: Not Found",
-                "err",
-                tooltip="yt-dlp was not found in PATH or common locations. Click 'Paths...' to specify it.",
-            )
-            self.update_yt_dlp_btn.setEnabled(False)
-
-        if ff_info.found:
-            tip = f"Path: {ff_info.path}"
-            if ff_info.version:
-                tip += f"\nVersion: {ff_info.version}"
-            self._set_badge(self.ffmpeg_badge, f"{ff_info.name}: Ready", "ok", tooltip=tip)
-        else:
-            self._set_badge(
-                self.ffmpeg_badge,
-                f"{ff_info.name}: Missing",
-                "warn",
-                tooltip="ffmpeg is required for merging streams, audio extraction, and thumbnails. Click 'Paths...' to specify it.",
-            )
-
+        self.status_footer.update_dependencies(
+            yt_info, ff_info, update_active=self._update_active
+        )
         self._refresh_command_preview()
-
-    @staticmethod
-    def _set_badge(label: QLabel, text: str, state: str, tooltip: str = "") -> None:
-        label.setText(text)
-        label.setProperty("badge", state)
-        if tooltip:
-            label.setToolTip(tooltip)
-        label.style().unpolish(label)
-        label.style().polish(label)
 
     def _open_path_overrides(self) -> None:
         dlg = PathOverrideDialog(
@@ -920,8 +759,7 @@ class MainWindow(QMainWindow):
             return
         self.log_drawer.set_expanded(True)
         self._update_active = True
-        self.update_yt_dlp_btn.setEnabled(False)
-        self.update_yt_dlp_btn.setText("Updating...")
+        self.status_footer.set_updating(True, yt_dlp_found=True)
         worker = UpdateYtDlpWorker(self.yt_dlp_info.path, parent=self)
         worker.log_line.connect(self.log_console.append_line)
         worker.update_complete.connect(self._on_update_complete)
@@ -931,8 +769,7 @@ class MainWindow(QMainWindow):
 
     def _on_update_complete(self, success: bool, message: str) -> None:
         self._update_active = False
-        self.update_yt_dlp_btn.setEnabled(self.yt_dlp_info.found)
-        self.update_yt_dlp_btn.setText("Update yt-dlp (-U)")
+        self.status_footer.set_updating(False, yt_dlp_found=self.yt_dlp_info.found)
         self.log_console.append_line(f"[update] {'Success' if success else 'Notice'}: {message}")
         self.check_dependencies()
 
@@ -1000,9 +837,7 @@ class MainWindow(QMainWindow):
             self.log_drawer.set_expanded(True)
 
         self.log_console.append_line(f"--- Starting download: {url} ---")
-        self.single_progress_bar.setValue(0)
-        self.single_progress_bar.setFormat("Starting...")
-        self.single_status_label.setText("Downloading...")
+        self.single_panel.set_starting()
         self._single_active = True
         self._sync_action_state()
 
@@ -1034,21 +869,15 @@ class MainWindow(QMainWindow):
 
     def stop_single_download(self) -> None:
         if self._single_worker is not None and self._single_worker.isRunning():
-            self.single_status_label.setText("Stopping...")
+            self.single_panel.set_stopping()
             self.stop_single_btn.setEnabled(False)
             self._single_worker.cancel()
 
     def _on_single_progress(self, _task_id: str, percent: float, detail: str) -> None:
-        if percent >= 0:
-            self.single_progress_bar.setValue(round(percent))
-            self.single_progress_bar.setFormat(f"{percent:.1f}%")
-        if detail:
-            self.single_status_label.setText(detail[:48])
-            self.single_status_label.setToolTip(detail)
+        self.single_panel.set_progress(percent, detail)
 
     def _on_single_title(self, _task_id: str, title: str) -> None:
-        self.single_status_label.setText(title[:48])
-        self.single_status_label.setToolTip(title)
+        self.single_panel.set_title(title)
 
     def _on_single_finished(
         self, _task_id: str, exit_code: int, cancelled: bool, error_msg: str
@@ -1057,19 +886,8 @@ class MainWindow(QMainWindow):
         if self._single_worker is not None and self._single_worker.isRunning():
             self._finishing_threads.add(self._single_worker)
         self._sync_action_state()
-        if cancelled:
-            self.single_progress_bar.setFormat("Stopped")
-            self.single_status_label.setText("Stopped by user")
-            self.log_console.append_line("--- Download stopped by user ---")
-        elif exit_code == 0:
-            self.single_progress_bar.setValue(100)
-            self.single_progress_bar.setFormat("100% - Complete")
-            self.single_status_label.setText("Download complete")
-            self.log_console.append_line("--- Download completed successfully ---")
-        else:
-            self.single_progress_bar.setFormat("Failed")
-            self.single_status_label.setText(error_msg[:48] or f"Error (code {exit_code})")
-            self.log_console.append_line(f"--- Download failed: {error_msg} ---")
+        summary = self.single_panel.set_finished(exit_code, cancelled, error_msg)
+        self.log_console.append_line(summary)
 
     # ------------------------------------------------------------------
     # Batch Queue Execution
@@ -1121,7 +939,7 @@ class MainWindow(QMainWindow):
         except OSError:
             pass
 
-        self._copy_reset_timer.stop()
+        self.action_bar.stop_timers()
 
         if self._batch_manager.is_running:
             self._batch_manager.stop_all()
