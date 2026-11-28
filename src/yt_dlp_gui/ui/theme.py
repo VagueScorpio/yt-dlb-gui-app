@@ -355,6 +355,30 @@ QLabel[badge="pending"] {{
     font-weight: 600;
 }}
 
+QLabel#CookieHint[hintState="ok"] {{
+    background-color: {badge_ok_bg};
+    color: {badge_ok_fg};
+    border: 1px solid {badge_ok_border};
+    border-radius: 7px;
+    padding: 6px 10px;
+    font-size: 12px;
+}}
+
+QLabel#CookieHint[hintState="warn"] {{
+    background-color: {badge_warn_bg};
+    color: {badge_warn_fg};
+    border: 1px solid {badge_warn_border};
+    border-radius: 7px;
+    padding: 6px 10px;
+    font-size: 12px;
+}}
+
+QLabel#CookieHint[hintState="muted"] {{
+    color: {muted_fg};
+    font-size: 12px;
+    padding: 2px 2px;
+}}
+
 QScrollBar:vertical {{
     background: transparent;
     width: 10px;

@@ -108,10 +108,16 @@ class CommandBuilder:
         # 4. Format & Quality mapping
         cmd.extend(self._build_format_args(options))
 
-        # 5. Browser cookies
-        cookie_browser = options.cookies_browser.cli_value
-        if cookie_browser:
-            cmd.extend(["--cookies-from-browser", cookie_browser])
+        # 5. Browser / File cookies (social media permissions & age-restriction bypass)
+        cookies_file = options.cookies_file.strip()
+        if cookies_file:
+            cmd.extend(["--cookies", cookies_file])
+        else:
+            cookie_browser = options.cookies_browser.cli_value
+            if cookie_browser:
+                profile = options.cookies_browser_profile.strip()
+                cookie_spec = f"{cookie_browser}:{profile}" if profile else cookie_browser
+                cmd.extend(["--cookies-from-browser", cookie_spec])
 
         # 6. Subtitles
         if options.embed_subtitles or options.save_srt_subtitles:

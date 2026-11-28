@@ -127,3 +127,23 @@ def test_config_store_load_handles_utf8_bom(tmp_path: Path) -> None:
     loaded = ConfigStore(config_file=cfg).load()
     assert loaded.theme == "light"
     assert loaded.batch_concurrency == 3
+
+
+def test_config_store_roundtrip_cookie_auth_fields(tmp_path: Path) -> None:
+    store = ConfigStore(config_file=tmp_path / "settings.json")
+    store.save(
+        AppSettings(
+            output_dir=str(tmp_path / "dl"),
+            cookies_browser="Edge",
+            cookies_browser_profile="Profile 1",
+            cookies_file="/tmp/cookies.txt",
+            use_cookies_file=True,
+            last_cookie_browser="Edge",
+        )
+    )
+    loaded = store.load()
+    assert loaded.cookies_browser == "Edge"
+    assert loaded.cookies_browser_profile == "Profile 1"
+    assert loaded.cookies_file == "/tmp/cookies.txt"
+    assert loaded.use_cookies_file is True
+    assert loaded.last_cookie_browser == "Edge"

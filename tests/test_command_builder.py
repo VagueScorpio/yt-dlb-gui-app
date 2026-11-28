@@ -275,3 +275,33 @@ def test_leading_double_dash_in_custom_flags_does_not_duplicate_separator() -> N
     cmd = builder.build(DownloadOptions(custom_raw_flags="-- --extra-url"), "-weird-id")
     assert cmd.count("--") == 1
     assert cmd[-3:] == ["--", "--extra-url", "-weird-id"]
+
+
+def test_browser_cookies_profile_and_cookies_file_flags() -> None:
+    builder = CommandBuilder()
+
+    cmd_browser = builder.build(
+        DownloadOptions(
+            cookies_browser=BrowserCookieSource.FIREFOX,
+            cookies_browser_profile="default-release",
+        ),
+        "https://www.instagram.com/p/DgIfmPYRSYo/",
+    )
+    assert cmd_browser[cmd_browser.index("--cookies-from-browser") + 1] == "firefox:default-release"
+    assert "--cookies" not in cmd_browser
+
+    cmd_edge = builder.build(
+        DownloadOptions(cookies_browser=BrowserCookieSource.EDGE),
+        "https://www.instagram.com/p/DgIfmPYRSYo/",
+    )
+    assert cmd_edge[cmd_edge.index("--cookies-from-browser") + 1] == "edge"
+
+    cmd_file = builder.build(
+        DownloadOptions(
+            cookies_browser=BrowserCookieSource.CHROME,
+            cookies_file="/tmp/instagram_cookies.txt",
+        ),
+        "https://www.instagram.com/p/DgIfmPYRSYo/",
+    )
+    assert cmd_file[cmd_file.index("--cookies") + 1] == "/tmp/instagram_cookies.txt"
+    assert "--cookies-from-browser" not in cmd_file

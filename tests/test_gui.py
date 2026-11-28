@@ -352,3 +352,87 @@ def test_downloads_are_blocked_while_yt_dlp_update_is_running(
     qtbot.waitUntil(lambda: not win._update_active, timeout=5000)
     assert win.download_btn.isEnabled() is True
     assert win.batch_panel.start_queue_btn.isEnabled() is True
+
+
+def test_browser_cookies_switches_warnings_and_cookies_file_mode(
+    qtbot, tmp_path: Path, monkeypatch
+) -> None:
+    store = ConfigStore(config_file=tmp_path / "settings.json")
+    win = MainWindow(config_store=store, auto_check_deps=False)
+    win.folder_edit.setText(str(tmp_path / "downloads"))
+    qtbot.addWidget(win)
+
+    # Default: guest mode (off)
+    assert win.cookies_enable_cb.isChecked() is False
+    assert win.cookies_file_cb.isChecked() is False
+    assert win.cookies_browser_combo.isEnabled() is False
+    assert win.cookies_hint_label.property("hintState") == "muted"
+    assert "--cookies-from-browser" not in win.command_preview_edit.text()
+
+    # Turn ON Browser Cookies switch -> defaults to Firefox (recommended, no lock warning)
+    win.cookies_enable_cb.setChecked(True)
+    assert win.cookies_browser_combo.isEnabled() is True
+    assert win.current_cookie_source() is BrowserCookieSource.FIREFOX
+    assert win.cookies_hint_label.property("hintState") == "ok"
+    assert "--cookies-from-browser firefox" in win.command_preview_edit.text()
+
+    # Optional profile appends :profile
+    win.cookies_profile_edit.setText("default-release")
+    assert "--cookies-from-browser firefox:default-release" in win.command_preview_edit.text()
+
+    # Switch to Chrome -> triggers Windows Chromium cookie-database lock warning
+    chrome_idx = win.cookies_browser_combo.findData(BrowserCookieSource.CHROME.value)
+    win.cookies_browser_combo.setCurrentIndex(chrome_idx)
+    assert win.current_cookie_source() is BrowserCookieSource.CHROME
+    assert win.cookies_hint_label.property("hintState") == "warn"
+    assert "lock their cookie databases" in win.cookies_hint_label.text()
+    assert "--cookies-from-browser chrome:default-release" in win.command_preview_edit.text()
+
+    # Switch to Edge -> also warns
+    edge_idx = win.cookies_browser_combo.findData(BrowserCookieSource.EDGE.value)
+    win.cookies_browser_combo.setCurrentIndex(edge_idx)
+    assert win.cookies_hint_label.property("hintState") == "warn"
+
+    # Toggle switch OFF and back ON -> remembers Edge
+    win.cookies_enable_cb.setChecked(False)
+    assert "--cookies-from-browser" not in win.command_preview_edit.text()
+    win.cookies_enable_cb.setChecked(True)
+    assert win.current_cookie_source() is BrowserCookieSource.EDGE
+
+    # Switch to cookies.txt file mode -> mutually exclusive with browser switch
+    win.cookies_file_cb.setChecked(True)
+    assert win.cookies_enable_cb.isChecked() is False
+    assert win.cookies_file_edit.isVisibleTo(win) is True
+    assert win.cookies_hint_label.property("hintState") == "warn"
+
+    # Missing cookies.txt file is caught before starting download
+    warnings: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, msg: warnings.append(msg))
+    win.yt_dlp_info = DependencyInfo(name="yt-dlp", path="/usr/bin/yt-dlp", version="2026.11.23")
+    win.url_input.setText("https://www.instagram.com/p/DgIfmPYRSYo/")
+    win.cookies_file_edit.setText(str(tmp_path / "missing_cookies.txt"))
+    win.start_single_download()
+    assert len(warnings) == 1
+    assert "does not exist" in warnings[0]
+
+    # Existing cookies.txt file passes validation and emits --cookies
+    cookies_txt = tmp_path / "ig_cookies.txt"
+    cookies_txt.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    win.cookies_file_edit.setText(str(cookies_txt))
+    assert win.cookies_hint_label.property("hintState") == "ok"
+    assert "--cookies" in win.command_preview_edit.text()
+    assert "--cookies-from-browser" not in win.command_preview_edit.text()
+
+    # Persist & reload into fresh window
+    store.save(win.collect_settings())
+    win2 = MainWindow(config_store=store, auto_check_deps=False)
+    qtbot.addWidget(win2)
+    assert win2.cookies_file_cb.isChecked() is True
+    assert win2.cookies_file_edit.text() == str(cookies_txt)
+    assert win2.cookies_profile_edit.text() == "default-release"
+
+    # Auth/cookie-lock failure hints append actionable tips to log console
+    win2._append_auth_error_hint("ERROR: Could not copy Chrome cookie database")
+    assert "lock their cookie databases" in win2.log_console.console.toPlainText()
+    win2._append_auth_error_hint("ERROR: [Instagram] login required to view this age-restricted post")
+    assert "Pass Browser Cookies" in win2.log_console.console.toPlainText()

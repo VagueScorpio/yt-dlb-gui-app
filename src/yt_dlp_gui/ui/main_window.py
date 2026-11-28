@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, QTimer
 from PySide6.QtWidgets import (
@@ -100,6 +101,7 @@ class MainWindow(QMainWindow):
         self._last_video_quality: QualityPreset = QualityPreset.P720
         self._selected_video_container: VideoContainer = VideoContainer.MP4
         self._selected_audio_format: AudioFormat = AudioFormat.MP3
+        self._last_cookie_browser: BrowserCookieSource = BrowserCookieSource.FIREFOX
         self._social_saved_state: SocialSavedState | None = None
         self._sync_depth: int = 0
 
@@ -152,11 +154,16 @@ class MainWindow(QMainWindow):
         body.addWidget(self._build_input_tabs())
         body.addWidget(self._build_destination_card())
         body.addWidget(self._build_quality_card())
+        body.addWidget(self._build_auth_card())
 
         # Collapsible Advanced Options Drawer
         self.advanced_panel = AdvancedOptionsPanel()
+        self.advanced_panel.bind_auth_controls(
+            social_mode_btn=self.social_mode_btn,
+            get_cookie_source=self.current_cookie_source,
+            set_cookie_source=self.set_cookie_source,
+        )
         self.advanced_panel.options_changed.connect(self._refresh_command_preview)
-        self.advanced_panel.social_mode_toggled.connect(self._on_social_mode_toggled)
 
         self.advanced_drawer = CollapsibleBox("Advanced Options", expanded=False)
         self.advanced_drawer.set_content_widget(self.advanced_panel)
@@ -398,6 +405,120 @@ class MainWindow(QMainWindow):
 
         return card
 
+    def _build_auth_card(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("Card")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(10)
+
+        header_row = QHBoxLayout()
+        header_row.setSpacing(10)
+        sec = QLabel("SOCIAL MEDIA & ACCOUNT ACCESS (COOKIES)")
+        sec.setObjectName("SectionTitle")
+        header_row.addWidget(sec)
+        header_row.addStretch(1)
+
+        self.social_mode_btn = QPushButton("Social Media Mode Preset (IG / X / TikTok)")
+        self.social_mode_btn.setObjectName("SocialPresetButton")
+        self.social_mode_btn.setCheckable(True)
+        self.social_mode_btn.setToolTip(
+            "Clears strict height caps for vertical/non-standard social videos, "
+            "sets Uploader - Title filename template, and enables Firefox browser cookies."
+        )
+        self.social_mode_btn.toggled.connect(self._on_social_mode_toggled)
+        header_row.addWidget(self.social_mode_btn)
+        layout.addLayout(header_row)
+
+        # Row 1: Primary switches
+        switch_row = QHBoxLayout()
+        switch_row.setSpacing(18)
+
+        self.cookies_enable_cb = QCheckBox("Pass Browser Cookies (--cookies-from-browser)")
+        self.cookies_enable_cb.setToolTip(
+            "Log into Instagram, X, TikTok, or YouTube in your desktop browser first, "
+            "then enable this switch to pass your active login session for age-restricted "
+            "or permission-gated posts."
+        )
+        self.cookies_enable_cb.toggled.connect(self._on_cookies_enable_toggled)
+        switch_row.addWidget(self.cookies_enable_cb)
+
+        self.cookies_file_cb = QCheckBox("Use cookies.txt File (--cookies)")
+        self.cookies_file_cb.setToolTip(
+            "Pass an exported Netscape-format cookies.txt file instead of reading a live "
+            "browser database (avoids Windows Chromium cookie database locks)."
+        )
+        self.cookies_file_cb.toggled.connect(self._on_cookies_file_toggled)
+        switch_row.addWidget(self.cookies_file_cb)
+
+        switch_row.addStretch(1)
+        layout.addLayout(switch_row)
+
+        # Row 2: Browser & Profile selector
+        browser_grid = QGridLayout()
+        browser_grid.setHorizontalSpacing(10)
+        browser_grid.setVerticalSpacing(8)
+
+        self.cookies_browser_label = QLabel("Browser:")
+        browser_grid.addWidget(self.cookies_browser_label, 0, 0)
+
+        self.cookies_browser_combo = QComboBox()
+        for src in BrowserCookieSource:
+            if src is BrowserCookieSource.NONE:
+                continue
+            label = (
+                f"{src.value} (Recommended on Windows)"
+                if src is BrowserCookieSource.FIREFOX
+                else src.value
+            )
+            self.cookies_browser_combo.addItem(label, src.value)
+        self.cookies_browser_combo.setToolTip(
+            "Select the desktop browser where you are logged into the platform. "
+            "Firefox is recommended on Windows because Chromium browsers lock their cookie DB while open."
+        )
+        self.cookies_browser_combo.currentIndexChanged.connect(self._on_cookies_browser_changed)
+        browser_grid.addWidget(self.cookies_browser_combo, 0, 1)
+
+        self.cookies_profile_label = QLabel("Profile (optional):")
+        browser_grid.addWidget(self.cookies_profile_label, 0, 2)
+
+        self.cookies_profile_edit = QLineEdit()
+        self.cookies_profile_edit.setPlaceholderText("Default (e.g. default-release, Profile 1)")
+        self.cookies_profile_edit.setToolTip(
+            "Optional browser profile name appended as --cookies-from-browser <browser>:<profile>"
+        )
+        self.cookies_profile_edit.textChanged.connect(self._refresh_command_preview)
+        browser_grid.addWidget(self.cookies_profile_edit, 0, 3)
+
+        # Row 3: Cookies file picker (shown when Use cookies.txt File is enabled)
+        self.cookies_file_label = QLabel("Cookies File:")
+        browser_grid.addWidget(self.cookies_file_label, 1, 0)
+
+        file_row = QHBoxLayout()
+        file_row.setSpacing(8)
+        self.cookies_file_edit = QLineEdit()
+        self.cookies_file_edit.setPlaceholderText("Select exported Netscape cookies.txt file...")
+        self.cookies_file_edit.textChanged.connect(self._on_cookies_file_text_changed)
+        file_row.addWidget(self.cookies_file_edit, 1)
+
+        self.cookies_file_browse_btn = QPushButton("Browse...")
+        self.cookies_file_browse_btn.clicked.connect(self._browse_cookies_file)
+        file_row.addWidget(self.cookies_file_browse_btn)
+        browser_grid.addLayout(file_row, 1, 1, 1, 3)
+
+        browser_grid.setColumnStretch(1, 1)
+        browser_grid.setColumnStretch(3, 1)
+        layout.addLayout(browser_grid)
+
+        # Row 4: Contextual login / Windows Chromium cookie-lock hint banner
+        self.cookies_hint_label = QLabel()
+        self.cookies_hint_label.setObjectName("CookieHint")
+        self.cookies_hint_label.setWordWrap(True)
+        layout.addWidget(self.cookies_hint_label)
+
+        self._update_cookies_ui_state()
+        return card
+
     def _build_action_section(self) -> QFrame:
         bar = QFrame()
         bar.setObjectName("FooterBar")
@@ -602,6 +723,147 @@ class MainWindow(QMainWindow):
         self.custom_template_edit.setVisible(is_custom)
         self._refresh_command_preview()
 
+    def current_cookie_source(self) -> BrowserCookieSource:
+        if not self.cookies_enable_cb.isChecked() or self.cookies_file_cb.isChecked():
+            return BrowserCookieSource.NONE
+        val = self.cookies_browser_combo.currentData()
+        try:
+            return BrowserCookieSource(val)
+        except ValueError:
+            return BrowserCookieSource.FIREFOX
+
+    def set_cookie_source(self, source: BrowserCookieSource) -> None:
+        with self._sync_guard():
+            if source is BrowserCookieSource.NONE:
+                self.cookies_enable_cb.setChecked(False)
+            else:
+                self._last_cookie_browser = source
+                idx = self.cookies_browser_combo.findData(source.value)
+                if idx >= 0:
+                    self.cookies_browser_combo.setCurrentIndex(idx)
+                self.cookies_file_cb.setChecked(False)
+                self.cookies_enable_cb.setChecked(True)
+            self._update_cookies_ui_state()
+        self._refresh_command_preview()
+
+    def _selected_browser_in_combo(self) -> BrowserCookieSource:
+        val = self.cookies_browser_combo.currentData()
+        try:
+            src = BrowserCookieSource(val)
+            return src if src is not BrowserCookieSource.NONE else BrowserCookieSource.FIREFOX
+        except ValueError:
+            return BrowserCookieSource.FIREFOX
+
+    def _on_cookies_enable_toggled(self, checked: bool) -> None:
+        if self._sync_depth > 0:
+            return
+        with self._sync_guard():
+            if checked:
+                self.cookies_file_cb.setChecked(False)
+                idx = self.cookies_browser_combo.findData(self._last_cookie_browser.value)
+                if idx >= 0:
+                    self.cookies_browser_combo.setCurrentIndex(idx)
+            self._update_cookies_ui_state()
+        self._refresh_command_preview()
+
+    def _on_cookies_file_toggled(self, checked: bool) -> None:
+        if self._sync_depth > 0:
+            return
+        with self._sync_guard():
+            if checked:
+                self.cookies_enable_cb.setChecked(False)
+            self._update_cookies_ui_state()
+        self._refresh_command_preview()
+
+    def _on_cookies_browser_changed(self) -> None:
+        if self._sync_depth > 0:
+            return
+        self._last_cookie_browser = self._selected_browser_in_combo()
+        self._update_cookies_ui_state()
+        self._refresh_command_preview()
+
+    def _on_cookies_file_text_changed(self) -> None:
+        if self._sync_depth > 0:
+            return
+        self._update_cookies_ui_state()
+        self._refresh_command_preview()
+
+    def _browse_cookies_file(self) -> None:
+        current = self.cookies_file_edit.text().strip()
+        start_dir = str(Path(current).parent) if current else str(Path.home())
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Netscape cookies.txt File",
+            start_dir,
+            "Cookies Files (*.txt);;All Files (*)",
+        )
+        if file_path:
+            with self._sync_guard():
+                self.cookies_file_edit.setText(file_path)
+                self.cookies_enable_cb.setChecked(False)
+                self.cookies_file_cb.setChecked(True)
+                self._update_cookies_ui_state()
+            self._refresh_command_preview()
+
+    def _set_cookie_hint(self, text: str, state: str) -> None:
+        self.cookies_hint_label.setText(text)
+        self.cookies_hint_label.setProperty("hintState", state)
+        self.cookies_hint_label.style().unpolish(self.cookies_hint_label)
+        self.cookies_hint_label.style().polish(self.cookies_hint_label)
+
+    def _update_cookies_ui_state(self) -> None:
+        browser_on = self.cookies_enable_cb.isChecked()
+        file_on = self.cookies_file_cb.isChecked()
+
+        self.cookies_browser_label.setEnabled(browser_on)
+        self.cookies_browser_combo.setEnabled(browser_on)
+        self.cookies_profile_label.setEnabled(browser_on)
+        self.cookies_profile_edit.setEnabled(browser_on)
+
+        self.cookies_file_label.setVisible(file_on)
+        self.cookies_file_edit.setVisible(file_on)
+        self.cookies_file_browse_btn.setVisible(file_on)
+
+        if file_on:
+            if self.cookies_file_edit.text().strip():
+                self._set_cookie_hint(
+                    "Cookies file mode (--cookies): Passes your exported Netscape cookies.txt "
+                    "session without triggering Windows Chromium cookie database locks.",
+                    "ok",
+                )
+            else:
+                self._set_cookie_hint(
+                    "Select an exported Netscape-format cookies.txt file above, or switch to "
+                    "'Pass Browser Cookies' with Firefox.",
+                    "warn",
+                )
+            return
+
+        if not browser_on:
+            self._set_cookie_hint(
+                "Guest mode: Instagram, X, and age-restricted or sensitive posts may be blocked. "
+                "Log in via your desktop browser first, verify you can view the post, then enable "
+                "'Pass Browser Cookies'.",
+                "muted",
+            )
+            return
+
+        selected = self._selected_browser_in_combo()
+        if selected.is_chromium_based:
+            self._set_cookie_hint(
+                f"Windows Note ({selected.value}): Chromium-based browsers (Chrome, Edge, Brave) "
+                "lock their cookie databases while running, causing permission errors. Switch to "
+                "Firefox, close the browser completely before downloading, or use a cookies.txt file.",
+                "warn",
+            )
+        else:
+            self._set_cookie_hint(
+                "Firefox selected (Recommended): Log into Instagram / X / YouTube in Firefox and "
+                "confirm you can view the post normally. Passes --cookies-from-browser firefox "
+                "without Windows Chromium database lock errors.",
+                "ok",
+            )
+
     def _on_social_mode_toggled(self, enabled: bool) -> None:
         if self._sync_depth > 0:
             return
@@ -609,7 +871,7 @@ class MainWindow(QMainWindow):
             self._social_saved_state = (
                 self.current_quality(),
                 self.current_template_preset(),
-                self.advanced_panel.current_cookie_source(),
+                self.current_cookie_source(),
                 self.audio_extract_cb.isChecked(),
             )
             with self._sync_guard():
@@ -626,8 +888,11 @@ class MainWindow(QMainWindow):
                 self.custom_template_label.setVisible(False)
                 self.custom_template_edit.setVisible(False)
 
-                if self.advanced_panel.current_cookie_source() is BrowserCookieSource.NONE:
-                    self.advanced_panel.set_cookie_source(BrowserCookieSource.FIREFOX)
+                if (
+                    not self.cookies_file_cb.isChecked()
+                    and self.current_cookie_source() is BrowserCookieSource.NONE
+                ):
+                    self.set_cookie_source(BrowserCookieSource.FIREFOX)
         else:
             prev_q, prev_tmpl, prev_cookies, prev_audio = (
                 self._social_saved_state
@@ -649,7 +914,8 @@ class MainWindow(QMainWindow):
                 is_custom = prev_tmpl is FilenameTemplatePreset.CUSTOM
                 self.custom_template_label.setVisible(is_custom)
                 self.custom_template_edit.setVisible(is_custom)
-                self.advanced_panel.set_cookie_source(prev_cookies)
+                if not self.cookies_file_cb.isChecked():
+                    self.set_cookie_source(prev_cookies)
 
         self._refresh_command_preview()
 
@@ -657,6 +923,7 @@ class MainWindow(QMainWindow):
         """Collect all current UI control states into a DownloadOptions object."""
         quality = self.current_quality()
         template_preset = self.current_template_preset()
+        use_file = self.cookies_file_cb.isChecked()
         return DownloadOptions(
             output_dir=self.folder_edit.text().strip(),
             filename_preset=template_preset,
@@ -667,8 +934,12 @@ class MainWindow(QMainWindow):
             audio_format=self._selected_audio_format,
             run_in_external_terminal=self.external_terminal_cb.isChecked(),
             use_system_config=self.advanced_panel.use_system_config_cb.isChecked(),
-            social_media_mode=self.advanced_panel.social_mode_btn.isChecked(),
-            cookies_browser=self.advanced_panel.current_cookie_source(),
+            social_media_mode=self.social_mode_btn.isChecked(),
+            cookies_browser=BrowserCookieSource.NONE if use_file else self.current_cookie_source(),
+            cookies_browser_profile=(
+                "" if use_file or not self.cookies_enable_cb.isChecked() else self.cookies_profile_edit.text().strip()
+            ),
+            cookies_file=self.cookies_file_edit.text().strip() if use_file else "",
             embed_subtitles=self.advanced_panel.embed_subs_cb.isChecked(),
             save_srt_subtitles=self.advanced_panel.save_srt_cb.isChecked(),
             embed_thumbnail=self.advanced_panel.embed_thumbnail_cb.isChecked(),
@@ -771,9 +1042,9 @@ class MainWindow(QMainWindow):
 
             self.external_terminal_cb.setChecked(s.run_in_external_terminal)
 
-            # Advanced panel
+            # Auth & Social Media card + Advanced panel
             self.advanced_panel.use_system_config_cb.setChecked(s.use_system_config)
-            self.advanced_panel.social_mode_btn.setChecked(s.social_media_mode)
+            self.social_mode_btn.setChecked(s.social_media_mode)
             if s.social_media_mode and s.social_saved_quality:
                 try:
                     self._social_saved_state = (
@@ -784,10 +1055,40 @@ class MainWindow(QMainWindow):
                     )
                 except ValueError:
                     self._social_saved_state = None
+
             try:
-                self.advanced_panel.set_cookie_source(BrowserCookieSource(s.cookies_browser))
+                saved_last_browser = BrowserCookieSource(s.last_cookie_browser)
+                if saved_last_browser is not BrowserCookieSource.NONE:
+                    self._last_cookie_browser = saved_last_browser
             except ValueError:
-                self.advanced_panel.set_cookie_source(BrowserCookieSource.NONE)
+                self._last_cookie_browser = BrowserCookieSource.FIREFOX
+
+            self.cookies_profile_edit.setText(s.cookies_browser_profile)
+            self.cookies_file_edit.setText(s.cookies_file)
+
+            last_idx = self.cookies_browser_combo.findData(self._last_cookie_browser.value)
+            if last_idx >= 0:
+                self.cookies_browser_combo.setCurrentIndex(last_idx)
+
+            if s.use_cookies_file:
+                self.cookies_enable_cb.setChecked(False)
+                self.cookies_file_cb.setChecked(True)
+            else:
+                self.cookies_file_cb.setChecked(False)
+                try:
+                    c_src = BrowserCookieSource(s.cookies_browser)
+                except ValueError:
+                    c_src = BrowserCookieSource.NONE
+                if c_src is BrowserCookieSource.NONE:
+                    self.cookies_enable_cb.setChecked(False)
+                else:
+                    self._last_cookie_browser = c_src
+                    c_idx = self.cookies_browser_combo.findData(c_src.value)
+                    if c_idx >= 0:
+                        self.cookies_browser_combo.setCurrentIndex(c_idx)
+                    self.cookies_enable_cb.setChecked(True)
+            self._update_cookies_ui_state()
+
             self.advanced_panel.embed_subs_cb.setChecked(s.embed_subtitles)
             self.advanced_panel.save_srt_cb.setChecked(s.save_srt_subtitles)
             self.advanced_panel.embed_thumbnail_cb.setChecked(s.embed_thumbnail)
@@ -827,6 +1128,10 @@ class MainWindow(QMainWindow):
             use_system_config=opts.use_system_config,
             social_media_mode=opts.social_media_mode,
             cookies_browser=opts.cookies_browser.value,
+            cookies_browser_profile=self.cookies_profile_edit.text().strip(),
+            cookies_file=self.cookies_file_edit.text().strip(),
+            use_cookies_file=self.cookies_file_cb.isChecked(),
+            last_cookie_browser=self._last_cookie_browser.value,
             embed_subtitles=opts.embed_subtitles,
             save_srt_subtitles=opts.save_srt_subtitles,
             embed_thumbnail=opts.embed_thumbnail,
@@ -1109,6 +1414,61 @@ class MainWindow(QMainWindow):
             return False
         return True
 
+    def _ensure_cookies_ready(self, options: DownloadOptions) -> bool:
+        if not self.cookies_file_cb.isChecked():
+            return True
+        if not options.cookies_file:
+            QMessageBox.warning(
+                self,
+                "No Cookies File Selected",
+                "Please select a Netscape cookies.txt file or uncheck 'Use cookies.txt File'.",
+            )
+            self.cookies_file_edit.setFocus()
+            return False
+        cookie_path = Path(options.cookies_file).expanduser()
+        if not cookie_path.is_file():
+            QMessageBox.warning(
+                self,
+                "Cookies File Not Found",
+                f"The selected cookies.txt file does not exist:\n{options.cookies_file}",
+            )
+            self.cookies_file_edit.setFocus()
+            return False
+        return True
+
+    def _append_auth_error_hint(self, error_msg: str) -> None:
+        lower = error_msg.lower()
+        if any(
+            tok in lower
+            for tok in ("could not copy", "cookie database", "dpapi", "permission denied")
+        ):
+            self.log_console.append_line(
+                "[hint] On Windows, Chromium browsers (Chrome/Edge/Brave) lock their cookie "
+                "databases while running. Switch Browser Cookies to Firefox, close the browser "
+                "completely, or use a cookies.txt file."
+            )
+        elif any(
+            tok in lower
+            for tok in (
+                "login required",
+                "logged in",
+                "sign in",
+                "age-restricted",
+                "confirm your age",
+                "confirm you're not a bot",
+                "instagram",
+                "rate-limit",
+                "authentication",
+                "inappropriate",
+                "private",
+            )
+        ):
+            self.log_console.append_line(
+                "[hint] This post may require account permissions or age verification. Log into "
+                "the site in Firefox (or Chrome/Edge), make sure you can view the post normally, "
+                "and enable 'Pass Browser Cookies (--cookies-from-browser)' above."
+            )
+
     def start_single_download(self) -> None:
         if self.mode_tabs.currentWidget() is self.batch_panel:
             # If user hits primary button while on Batch tab, start batch queue
@@ -1130,6 +1490,8 @@ class MainWindow(QMainWindow):
 
         options = self.build_options()
         if not self._ensure_output_dir_ready(options):
+            return
+        if not self._ensure_cookies_ready(options):
             return
 
         builder = self.create_command_builder(for_preview=False)
@@ -1225,6 +1587,7 @@ class MainWindow(QMainWindow):
             self.single_status_label.setText(full_err[:48])
             self.single_status_label.setToolTip(full_err)
             self.log_console.append_line(f"--- Download failed: {error_msg} ---")
+            self._append_auth_error_hint(full_err)
 
     # ------------------------------------------------------------------
     # Batch Queue Execution
@@ -1247,6 +1610,8 @@ class MainWindow(QMainWindow):
             return
         options = self.build_options()
         if not self._ensure_output_dir_ready(options):
+            return
+        if not self._ensure_cookies_ready(options):
             return
 
         # Validate options once before mutating item statuses or starting batch

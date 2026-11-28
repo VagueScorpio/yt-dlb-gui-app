@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -26,26 +28,33 @@ class AdvancedOptionsPanel(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._cookie_source_getter: Callable[[], BrowserCookieSource] | None = None
+        self._cookie_source_setter: Callable[[BrowserCookieSource], None] | None = None
+        self._fallback_cookie_source: BrowserCookieSource = BrowserCookieSource.NONE
+        self.social_mode_btn: QPushButton = QPushButton("Social Media Mode Preset (IG / X / TikTok)")
+        self.social_mode_btn.setCheckable(True)
         self._build_ui()
+
+    def bind_auth_controls(
+        self,
+        *,
+        social_mode_btn: QPushButton,
+        get_cookie_source: Callable[[], BrowserCookieSource],
+        set_cookie_source: Callable[[BrowserCookieSource], None],
+    ) -> None:
+        """Bind backwards-compatible accessors to MainWindow's always-visible Auth card."""
+        self.social_mode_btn = social_mode_btn
+        self._cookie_source_getter = get_cookie_source
+        self._cookie_source_setter = set_cookie_source
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
 
-        # Row 1: One-click Social Media Mode Preset + Global Config Toggle
-        preset_row = QHBoxLayout()
-        preset_row.setSpacing(12)
-
-        self.social_mode_btn = QPushButton("Social Media Mode Preset (IG / X / TikTok)")
-        self.social_mode_btn.setObjectName("SocialPresetButton")
-        self.social_mode_btn.setCheckable(True)
-        self.social_mode_btn.setToolTip(
-            "Clears strict height caps for vertical/non-standard social videos, "
-            "sets Uploader - Title filename template, and enables browser cookies."
-        )
-        self.social_mode_btn.toggled.connect(self._on_social_toggled)
-        preset_row.addWidget(self.social_mode_btn)
+        # Row 1: Global Config Toggle + SponsorBlock
+        top_row = QHBoxLayout()
+        top_row.setSpacing(14)
 
         self.use_system_config_cb = QCheckBox("Use System yt-dlp Config")
         self.use_system_config_cb.setToolTip(
@@ -54,48 +63,37 @@ class AdvancedOptionsPanel(QWidget):
             "does not conflict with GUI presets."
         )
         self.use_system_config_cb.toggled.connect(self._emit_changed)
-        preset_row.addWidget(self.use_system_config_cb)
-        preset_row.addStretch(1)
-        root.addLayout(preset_row)
+        top_row.addWidget(self.use_system_config_cb)
 
-        # Grid for dropdowns & timestamps
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(10)
+        top_row.addStretch(1)
 
-        # Browser Cookies
-        grid.addWidget(QLabel("Browser Cookies:"), 0, 0)
-        self.cookies_combo = QComboBox()
-        for src in BrowserCookieSource:
-            self.cookies_combo.addItem(src.value, src.value)
-        self.cookies_combo.setToolTip(
-            "Pass --cookies-from-browser to bypass YouTube bot checks and IG/X login walls."
-        )
-        self.cookies_combo.currentIndexChanged.connect(self._emit_changed)
-        grid.addWidget(self.cookies_combo, 0, 1)
-
-        # SponsorBlock
-        grid.addWidget(QLabel("SponsorBlock:"), 0, 2)
+        top_row.addWidget(QLabel("SponsorBlock:"))
         self.sponsorblock_combo = QComboBox()
         for mode in SponsorBlockMode:
             self.sponsorblock_combo.addItem(mode.value, mode.value)
         self.sponsorblock_combo.currentIndexChanged.connect(self._emit_changed)
-        grid.addWidget(self.sponsorblock_combo, 0, 3)
+        top_row.addWidget(self.sponsorblock_combo)
+        root.addLayout(top_row)
+
+        # Grid for timestamps
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(10)
 
         # Clip / Timestamp Trimming
-        grid.addWidget(QLabel("Clip Start (HH:MM:SS):"), 1, 0)
+        grid.addWidget(QLabel("Clip Start (HH:MM:SS):"), 0, 0)
         self.clip_start_edit = QLineEdit()
         self.clip_start_edit.setPlaceholderText("e.g. 00:01:15")
         self.clip_start_edit.setToolTip("Optional start timestamp for --download-sections")
         self.clip_start_edit.textChanged.connect(self._emit_changed)
-        grid.addWidget(self.clip_start_edit, 1, 1)
+        grid.addWidget(self.clip_start_edit, 0, 1)
 
-        grid.addWidget(QLabel("Clip End (HH:MM:SS):"), 1, 2)
+        grid.addWidget(QLabel("Clip End (HH:MM:SS):"), 0, 2)
         self.clip_end_edit = QLineEdit()
         self.clip_end_edit.setPlaceholderText("e.g. 00:03:45")
         self.clip_end_edit.setToolTip("Optional end timestamp for --download-sections")
         self.clip_end_edit.textChanged.connect(self._emit_changed)
-        grid.addWidget(self.clip_end_edit, 1, 3)
+        grid.addWidget(self.clip_end_edit, 0, 3)
 
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
@@ -180,20 +178,16 @@ class AdvancedOptionsPanel(QWidget):
         self.playlist_range_edit.setEnabled(checked)
         self.options_changed.emit()
 
-    def _on_social_toggled(self, checked: bool) -> None:
-        self.social_mode_toggled.emit(checked)
-
     def current_cookie_source(self) -> BrowserCookieSource:
-        val = self.cookies_combo.currentData()
-        try:
-            return BrowserCookieSource(val)
-        except ValueError:
-            return BrowserCookieSource.NONE
+        if self._cookie_source_getter is not None:
+            return self._cookie_source_getter()
+        return self._fallback_cookie_source
 
     def set_cookie_source(self, source: BrowserCookieSource) -> None:
-        idx = self.cookies_combo.findData(source.value)
-        if idx >= 0:
-            self.cookies_combo.setCurrentIndex(idx)
+        if self._cookie_source_setter is not None:
+            self._cookie_source_setter(source)
+            return
+        self._fallback_cookie_source = source
 
     def current_sponsorblock(self) -> SponsorBlockMode:
         val = self.sponsorblock_combo.currentData()

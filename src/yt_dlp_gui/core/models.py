@@ -71,14 +71,34 @@ class BrowserCookieSource(str, Enum):
     NONE = "None"
     FIREFOX = "Firefox"
     CHROME = "Chrome"
-    BRAVE = "Brave"
     EDGE = "Edge"
+    BRAVE = "Brave"
+    OPERA = "Opera"
+    VIVALDI = "Vivaldi"
+    CHROMIUM = "Chromium"
 
     @property
     def cli_value(self) -> str | None:
         if self is BrowserCookieSource.NONE:
             return None
         return self.value.lower()
+
+    @property
+    def is_chromium_based(self) -> bool:
+        return self in (
+            BrowserCookieSource.CHROME,
+            BrowserCookieSource.EDGE,
+            BrowserCookieSource.BRAVE,
+            BrowserCookieSource.OPERA,
+            BrowserCookieSource.VIVALDI,
+            BrowserCookieSource.CHROMIUM,
+        )
+
+
+class CookieAuthMode(str, Enum):
+    OFF = "Off (Guest)"
+    BROWSER = "Browser Cookies"
+    COOKIES_FILE = "Cookies File"
 
 
 class SponsorBlockMode(str, Enum):
@@ -121,10 +141,14 @@ class DownloadOptions:
     # Execution mode
     run_in_external_terminal: bool = False
 
+    # Authentication & social access
+    cookies_browser: BrowserCookieSource = BrowserCookieSource.NONE
+    cookies_browser_profile: str = ""
+    cookies_file: str = ""
+
     # Advanced / power-user options
     use_system_config: bool = False  # False => pass --ignore-config
     social_media_mode: bool = False
-    cookies_browser: BrowserCookieSource = BrowserCookieSource.NONE
     embed_subtitles: bool = False
     save_srt_subtitles: bool = False
     embed_thumbnail: bool = True
@@ -205,6 +229,10 @@ class AppSettings:
     use_system_config: bool = False
     social_media_mode: bool = False
     cookies_browser: str = BrowserCookieSource.NONE.value
+    cookies_browser_profile: str = ""
+    cookies_file: str = ""
+    use_cookies_file: bool = False
+    last_cookie_browser: str = BrowserCookieSource.FIREFOX.value
     embed_subtitles: bool = False
     save_srt_subtitles: bool = False
     embed_thumbnail: bool = True
