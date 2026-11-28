@@ -27,19 +27,21 @@ if (-not $SkipFetch) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-$env:REQUIRE_BUNDLED_TOOLS = "1"
-& $PythonBin -m PyInstaller --clean --noconfirm packaging\yt-dlp-gui.spec
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-Write-Host "Running isolated self-test against dist\yt-dlp-gui.exe ..."
-$ReportPath = Join-Path $RootDir "dist\self_test.json"
+$OrigRequireBundled = $env:REQUIRE_BUNDLED_TOOLS
+$OrigQtPlatform = $env:QT_QPA_PLATFORM
 $OrigPath = $env:PATH
+$ReportPath = Join-Path $RootDir "dist\self_test.json"
 try {
+    $env:REQUIRE_BUNDLED_TOOLS = "1"
+    & $PythonBin -m PyInstaller --clean --noconfirm packaging\yt-dlp-gui.spec
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    Write-Host "Running isolated self-test against dist\yt-dlp-gui.exe ..."
     # Strip Python/yt-dlp/ffmpeg from PATH while keeping Windows system DLL dir
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
     $env:QT_QPA_PLATFORM = "offscreen"
     $proc = Start-Process -FilePath (Join-Path $RootDir "dist\yt-dlp-gui.exe") `
-        -ArgumentList @("--self-test", "--require-bundled", "--self-test-out", $ReportPath) `
+        -ArgumentList @("--self-test", "--require-bundled", "--self-test-out", "`"$ReportPath`"") `
         -Wait -PassThru -NoNewWindow
     if ($proc.ExitCode -ne 0) {
         if (Test-Path $ReportPath) { Get-Content $ReportPath }
@@ -48,6 +50,8 @@ try {
     Get-Content $ReportPath
 } finally {
     $env:PATH = $OrigPath
+    if ($null -eq $OrigQtPlatform) { Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue } else { $env:QT_QPA_PLATFORM = $OrigQtPlatform }
+    if ($null -eq $OrigRequireBundled) { Remove-Item Env:REQUIRE_BUNDLED_TOOLS -ErrorAction SilentlyContinue } else { $env:REQUIRE_BUNDLED_TOOLS = $OrigRequireBundled }
     Remove-Item -ErrorAction SilentlyContinue $ReportPath
 }
 

@@ -43,11 +43,15 @@ _STATUS_COLORS_LIGHT: dict[QueueItemStatus, QColor] = {
 }
 
 
+_MAX_IMPORT_BYTES = 5 * 1024 * 1024  # 5 MiB guard against accidentally picking binary/media files
+
+
 class BatchQueuePanel(QWidget):
     """Multi-URL input, .txt file import, queue table, and concurrency controls."""
 
     start_queue_requested = Signal(list, int)  # list[QueueItem], concurrency
     stop_queue_requested = Signal()
+    queue_changed = Signal()
 
     COL_URL = 0
     COL_TITLE = 1
@@ -181,6 +185,8 @@ class BatchQueuePanel(QWidget):
             item = QueueItem(id=uuid.uuid4().hex[:12], url=url)
             self._append_item(item)
             added += 1
+        if added > 0:
+            self.queue_changed.emit()
         return added
 
     def add_urls_from_input(self) -> int:
@@ -199,8 +205,23 @@ class BatchQueuePanel(QWidget):
         )
         if not file_path:
             return
+        path_obj = Path(file_path)
         try:
-            content = Path(file_path).read_text(encoding="utf-8-sig", errors="ignore")
+            file_size = path_obj.stat().st_size
+        except OSError as exc:
+            QMessageBox.warning(self, "Import Failed", f"Could not inspect file:\n{exc}")
+            return
+        if file_size > _MAX_IMPORT_BYTES:
+            QMessageBox.warning(
+                self,
+                "File Too Large",
+                f"The selected file is {file_size / (1024 * 1024):.1f} MB "
+                f"(limit: {_MAX_IMPORT_BYTES // (1024 * 1024)} MB).\n"
+                "Please select a plain-text URL list (.txt).",
+            )
+            return
+        try:
+            content = path_obj.read_text(encoding="utf-8-sig", errors="ignore")
         except OSError as exc:
             QMessageBox.warning(self, "Import Failed", f"Could not read file:\n{exc}")
             return
@@ -407,13 +428,18 @@ class BatchQueuePanel(QWidget):
             for item_id, _old_row in sorted(self._row_by_id.items(), key=lambda kv: kv[1])
         ]
         self._row_by_id = {item_id: idx for idx, item_id in enumerate(ordered_ids)}
+        if completed_rows:
+            self.queue_changed.emit()
 
     def clear_all(self) -> None:
         if self._running:
             return
+        had_items = bool(self._items)
         self.table.setRowCount(0)
         self._items.clear()
         self._row_by_id.clear()
+        if had_items:
+            self.queue_changed.emit()
 
     def total_items(self) -> int:
         return len(self._items)

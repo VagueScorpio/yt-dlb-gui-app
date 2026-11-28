@@ -9,14 +9,14 @@ Every standalone executable packages:
 - **Python 3.12 runtime** + **PySide6 (Qt6)** GUI
 - **`yt-dlp`** (official Windows `yt-dlp.exe` / official Linux standalone `yt-dlp_linux`)
 - **`ffmpeg`** & **`ffprobe`** (official static BtbN GPL builds)
-- **Third-party license notices** ([`packaging/THIRD_PARTY_NOTICES.txt`](packaging/THIRD_PARTY_NOTICES.txt))
+- **Third-party notices & full license texts** ([`packaging/THIRD_PARTY_NOTICES.txt`](packaging/THIRD_PARTY_NOTICES.txt), [`GPL-3.0.txt`](packaging/licenses/GPL-3.0.txt), [`LGPL-3.0.txt`](packaging/licenses/LGPL-3.0.txt), and [`LICENSE`](LICENSE)) — shipped alongside GitHub Release assets and viewable inside the app via **About / Licenses**
 
 ### Persistent `yt-dlp -U` Self-Updates
 Because one-file executables extract bundled binaries into a temporary folder on launch, clicking **Update `yt-dlp` (`-U`)** inside the standalone app automatically copies `yt-dlp` into your persistent user app data directory:
 - **Windows 11:** `%APPDATA%\yt-dlp-gui\bin\yt-dlp.exe`
-- **Linux:** `~/.config/yt-dlp-gui/bin/yt-dlp`
+- **Linux:** `${XDG_CONFIG_HOME:-~/.config}/yt-dlp-gui/bin/yt-dlp`
 
-All subsequent launches automatically prefer the updated binary (while still letting you override paths via **Paths...** in the footer).
+All subsequent launches automatically prefer the updated binary (while automatically falling back to the bundled binary if a newer standalone release ships a newer `yt-dlp`, and still letting you override paths via **Paths...** in the footer).
 
 ## Download Prebuilt Executables (No Python Needed)
 
@@ -25,7 +25,7 @@ GitHub Actions automatically builds and smoke-tests both standalone binaries on 
 1. Open the repository's **Actions** tab → **Build Standalone Executables** workflow (or **Releases** for tagged standalone releases).
 2. Download:
    - **Windows 11:** `yt-dlp-gui-windows-x64.exe` (double-click to run — zero setup!)
-   - **Linux (x86_64):** `yt-dlp-gui-linux-x64` (`chmod +x yt-dlp-gui-linux-x64 && ./yt-dlp-gui-linux-x64`)
+   - **Linux (x86_64, glibc 2.35+ / Ubuntu 22.04+ / Linux Mint 21+ / Debian 12+):** `yt-dlp-gui-linux-x64` (`chmod +x yt-dlp-gui-linux-x64 && ./yt-dlp-gui-linux-x64`)
 
 ## Building Locally
 

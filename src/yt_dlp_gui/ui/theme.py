@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 _STYLE_TEMPLATE = """
 QMainWindow, QDialog {{
     background-color: {bg};
@@ -526,9 +528,7 @@ _LIGHT_PALETTE = {
     "scroll_handle_hover": "#a5b2c7",
 }
 
-DARK_STYLESHEET = _STYLE_TEMPLATE.format(**_DARK_PALETTE)
-LIGHT_STYLESHEET = _STYLE_TEMPLATE.format(**_LIGHT_PALETTE)
-
-
+@lru_cache(maxsize=2)
 def get_stylesheet(theme: str = "dark") -> str:
-    return LIGHT_STYLESHEET if theme == "light" else DARK_STYLESHEET
+    palette = _LIGHT_PALETTE if theme == "light" else _DARK_PALETTE
+    return _STYLE_TEMPLATE.format(**palette)

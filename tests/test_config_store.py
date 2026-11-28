@@ -36,6 +36,14 @@ def test_detect_plain_dash_p_config_and_hash_in_path(tmp_path: Path) -> None:
     detected = detect_yt_dlp_config_download_dir(config_paths=[cfg], platform_name="linux")
     assert detected == Path("/mnt/storage/C#/YouTube")
 
+    # POSIX path containing a literal colon must not be discarded as an unknown yt-dlp prefix (F-022)
+    cfg_colon = tmp_path / "config_colon"
+    cfg_colon.write_text("-P /mnt/media/2026:clips\n", encoding="utf-8")
+    detected_colon = detect_yt_dlp_config_download_dir(
+        config_paths=[cfg_colon], platform_name="linux"
+    )
+    assert detected_colon == Path("/mnt/media/2026:clips")
+
 
 def test_detect_windows_backslash_paths_in_config(tmp_path: Path) -> None:
     cfg = tmp_path / "config.txt"

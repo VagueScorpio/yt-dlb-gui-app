@@ -14,6 +14,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from yt_dlp_gui.core.bundled import clean_subprocess_env
+
 LINUX_TERMINAL_ORDER = (
     "gnome-terminal",
     "xfce4-terminal",
@@ -133,18 +135,60 @@ def quote_windows_cmd_arg(arg: str) -> str:
 
 
 def build_windows_powershell_script(cmd_args: list[str]) -> str:
-    """Build a Windows PowerShell wrapper that passes argv via Base64 JSON (no shell injection)."""
+    """Build a Windows PowerShell wrapper passing argv via Base64 JSON + ProcessStartInfo.
+
+    Invokes the target directly via .NET `ProcessStartInfo` (`UseShellExecute = $false`)
+    with Windows CRT argument quoting so PowerShell 5.1 never mangles `--` or embedded
+    double quotes and launch failures always return a non-zero exit code.
+    """
     _validate_cmd_args(cmd_args)
     payload_b64 = base64.b64encode(json.dumps(cmd_args).encode("utf-8")).decode("ascii")
     return (
-        "$ErrorActionPreference = 'Continue'\r\n"
+        "$ErrorActionPreference = 'Stop'\r\n"
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\r\n"
         f"$argvJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{payload_b64}'))\r\n"
         "$argv = @(ConvertFrom-Json -InputObject $argvJson)\r\n"
-        "$exe = $argv[0]\r\n"
+        "$exe = [string]$argv[0]\r\n"
         "$rest = if ($argv.Length -gt 1) { @($argv[1..($argv.Length - 1)]) } else { @() }\r\n"
-        "& $exe @rest\r\n"
-        "$exitCode = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }\r\n"
+        "function Quote-WinArg([string]$s) {\r\n"
+        '    if ($s.Length -eq 0) { return \'""\' }\r\n'
+        "    if ($s -notmatch '[\\s\"]') { return $s }\r\n"
+        "    $sb = New-Object System.Text.StringBuilder\r\n"
+        "    [void]$sb.Append('\"')\r\n"
+        "    $bs = 0\r\n"
+        "    for ($i = 0; $i -lt $s.Length; $i++) {\r\n"
+        "        $ch = $s[$i]\r\n"
+        "        if ($ch -eq '\\') {\r\n"
+        "            $bs++\r\n"
+        "        } elseif ($ch -eq '\"') {\r\n"
+        "            [void]$sb.Append(('\\' * ($bs * 2 + 1)))\r\n"
+        "            [void]$sb.Append('\"')\r\n"
+        "            $bs = 0\r\n"
+        "        } else {\r\n"
+        "            if ($bs -gt 0) { [void]$sb.Append(('\\' * $bs)); $bs = 0 }\r\n"
+        "            [void]$sb.Append($ch)\r\n"
+        "        }\r\n"
+        "    }\r\n"
+        "    if ($bs -gt 0) { [void]$sb.Append(('\\' * ($bs * 2))) }\r\n"
+        "    [void]$sb.Append('\"')\r\n"
+        "    return $sb.ToString()\r\n"
+        "}\r\n"
+        "$exitCode = 1\r\n"
+        "try {\r\n"
+        "    $psi = New-Object System.Diagnostics.ProcessStartInfo\r\n"
+        "    $psi.FileName = $exe\r\n"
+        "    $psi.UseShellExecute = $false\r\n"
+        "    if ($rest.Length -gt 0) {\r\n"
+        "        $psi.Arguments = (@($rest | ForEach-Object { Quote-WinArg ([string]$_) })) -join ' '\r\n"
+        "    }\r\n"
+        "    $proc = [System.Diagnostics.Process]::Start($psi)\r\n"
+        "    if ($null -eq $proc) { throw 'Process failed to start.' }\r\n"
+        "    $proc.WaitForExit()\r\n"
+        "    $exitCode = [int]$proc.ExitCode\r\n"
+        "} catch {\r\n"
+        '    Write-Host "Failed to launch \'$exe\': $($_.Exception.Message)"\r\n'
+        "    $exitCode = 1\r\n"
+        "}\r\n"
         "if ($exitCode -eq 0) {\r\n"
         '    Write-Host "Download complete. Closing window..."\r\n'
         "    Start-Sleep -Seconds 1\r\n"
@@ -261,6 +305,9 @@ def launch_in_external_terminal(
     popen_kwargs: dict = {}
     if cwd:
         popen_kwargs["cwd"] = cwd
+    clean_env = clean_subprocess_env()
+    if clean_env is not None:
+        popen_kwargs["env"] = clean_env
     if sys.platform.startswith("win"):
         popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
     else:

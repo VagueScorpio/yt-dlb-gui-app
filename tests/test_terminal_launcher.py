@@ -109,6 +109,10 @@ def test_windows_powershell_script_roundtrips_hostile_args_via_base64_json() -> 
     assert match is not None
     decoded = json.loads(base64.b64decode(match.group(1)).decode("utf-8"))
     assert decoded == hostile_args
+    assert "ProcessStartInfo" in script
+    assert "$psi.UseShellExecute = $false" in script
+    assert "catch {" in script
+    assert "$exitCode = 1" in script
 
 
 def test_rejects_control_characters_in_cmd_args() -> None:

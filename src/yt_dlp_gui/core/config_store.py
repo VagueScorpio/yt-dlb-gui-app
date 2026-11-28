@@ -164,12 +164,14 @@ def _parse_yt_dlp_paths_value(value: str | None) -> Path | None:
     cleaned = value.strip()
     if not cleaned:
         return None
-    # Distinguish yt-dlp type prefixes (home:/path, temp:/path) from Windows drive letters (C:\path)
+    # Distinguish yt-dlp type prefixes (home:/path, temp:/path) from Windows drive letters
+    # (C:\path) and POSIX paths containing literal colons (/mnt/media/2026:clips).
     if ":" in cleaned and not (len(cleaned) >= 2 and cleaned[1] == ":" and cleaned[0].isalpha()):
         prefix, rest = cleaned.split(":", 1)
-        if prefix.lower() != "home":
-            return None
-        cleaned = rest.strip()
+        if "/" not in prefix and "\\" not in prefix and prefix.replace("_", "").isalnum():
+            if prefix.lower() != "home":
+                return None
+            cleaned = rest.strip()
     if not cleaned:
         return None
     return Path(os.path.expandvars(cleaned)).expanduser()
@@ -203,6 +205,8 @@ def ensure_directory(path: str | Path) -> Path:
 
 def open_folder_in_file_manager(path: str | Path) -> None:
     """Open the given folder in Windows Explorer, Linux file manager (xdg-open), or Finder."""
+    from yt_dlp_gui.core.bundled import clean_subprocess_env
+
     target = ensure_directory(path)
     if sys.platform.startswith("win"):
         os.startfile(str(target))  # type: ignore[attr-defined]
@@ -213,6 +217,7 @@ def open_folder_in_file_manager(path: str | Path) -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
+            env=clean_subprocess_env(),
         )
     else:
         subprocess.Popen(
@@ -221,6 +226,7 @@ def open_folder_in_file_manager(path: str | Path) -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
+            env=clean_subprocess_env(),
         )
 
 

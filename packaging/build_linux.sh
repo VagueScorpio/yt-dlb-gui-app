@@ -6,18 +6,29 @@ cd "$ROOT_DIR"
 
 SKIP_FETCH=0
 for arg in "$@"; do
-    if [ "$arg" = "--skip-fetch" ]; then
-        SKIP_FETCH=1
-    fi
+    case "$arg" in
+        --skip-fetch)
+            SKIP_FETCH=1
+            ;;
+        -h|--help)
+            echo "Usage: $0 [--skip-fetch]"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $arg" >&2
+            echo "Usage: $0 [--skip-fetch]" >&2
+            exit 2
+            ;;
+    esac
 done
 
 PYTHON_BIN="${PYTHON_BIN:-}"
 if [ -z "$PYTHON_BIN" ]; then
-    if [ -x "$ROOT_DIR/.venv/bin/python" ]; then
-        PYTHON_BIN="$ROOT_DIR/.venv/bin/python"
-    else
-        PYTHON_BIN="python3"
+    if [ ! -x "$ROOT_DIR/.venv/bin/python" ]; then
+        echo "Creating local virtual environment at $ROOT_DIR/.venv ..."
+        python3 -m venv "$ROOT_DIR/.venv"
     fi
+    PYTHON_BIN="$ROOT_DIR/.venv/bin/python"
 fi
 
 # Verify dependencies are available (install into active/local venv if missing)

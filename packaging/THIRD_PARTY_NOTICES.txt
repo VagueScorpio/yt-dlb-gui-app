@@ -1,25 +1,44 @@
 Third-Party Software Notices (Standalone Distribution)
 ======================================================
 
-This standalone executable bundles the following third-party components so it
-can run without Python, yt-dlp, or FFmpeg pre-installed:
+This standalone executable bundles yt-dlp GUI together with the following
+third-party components so it can run without Python, yt-dlp, or FFmpeg
+pre-installed. Complete license texts are distributed alongside this release
+and accessible inside the app via "About / Licenses":
+
+  - LICENSE           (MIT License — yt-dlp GUI source code)
+  - GPL-3.0.txt       (GNU General Public License v3.0 — FFmpeg & combined binary)
+  - LGPL-3.0.txt      (GNU Lesser General Public License v3.0 — PySide6 / Qt6)
+
+0. yt-dlp GUI
+   - License: MIT License (see LICENSE)
+   - Source:  https://github.com/VagueScorpio/yt-dlb-gui-app
 
 1. Python Runtime
    - License: Python Software Foundation License (PSF-2.0)
    - Website: https://www.python.org/
+   - Source:  https://github.com/python/cpython
 
 2. PySide6 / Qt for Python (Qt6)
-   - License: GNU Lesser General Public License v3 (LGPL-3.0)
+   - License: GNU Lesser General Public License v3.0 (see LGPL-3.0.txt)
    - Website: https://wiki.qt.io/Qt_for_Python
    - Source:  https://code.qt.io/cgit/pyside/pyside-setup.git/
+              https://code.qt.io/cgit/qt/qtbase.git/
 
 3. yt-dlp
    - License: The Unlicense (Public Domain)
    - Website: https://github.com/yt-dlp/yt-dlp
+   - Source:  https://github.com/yt-dlp/yt-dlp
 
-4. FFmpeg (BtbN Static GPL Builds)
-   - License: GNU General Public License v3 (GPL-3.0)
+4. FFmpeg & ffprobe (BtbN Static GPL Builds)
+   - License: GNU General Public License v3.0 (see GPL-3.0.txt)
    - Website: https://ffmpeg.org/
+   - Source:  https://git.ffmpeg.org/ffmpeg.git
    - Builds:  https://github.com/BtbN/FFmpeg-Builds
-   - Note:    When redistributing standalone binaries containing GPL FFmpeg
-              builds, the combined distribution must comply with GPL-3.0.
+   - Notice:  Because this standalone distribution bundles GPL-3.0 FFmpeg and
+              ffprobe binaries, redistribution of the combined standalone
+              executable is governed by the GNU General Public License v3.0
+              (GPL-3.0.txt). Corresponding source code for FFmpeg, the BtbN
+              build scripts, PySide6, yt-dlp, and yt-dlp GUI is available at
+              the repository URLs listed above and in the bundled
+              BUNDLE_MANIFEST.json build metadata.

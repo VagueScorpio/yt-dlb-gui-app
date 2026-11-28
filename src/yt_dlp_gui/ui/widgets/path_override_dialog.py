@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from yt_dlp_gui.core.bundled import is_inside_meipass
 from yt_dlp_gui.core.dependencies import validate_override_path
 
 
@@ -52,7 +53,8 @@ class PathOverrideDialog(QDialog):
         root.setSpacing(12)
 
         desc = QLabel(
-            "Leave a field blank to auto-detect from system PATH and standard install folders."
+            "Leave a field blank to auto-detect from bundled standalone tools, "
+            "system PATH, and standard install folders."
         )
         desc.setWordWrap(True)
         desc.setObjectName("MutedLabel")
@@ -119,6 +121,8 @@ class PathOverrideDialog(QDialog):
             if not candidate_str:
                 continue
             expanded = Path(os.path.expandvars(candidate_str)).expanduser()
+            if is_inside_meipass(expanded):
+                continue
             parent = expanded if expanded.is_dir() else expanded.parent
             if parent.is_dir() and str(parent) != ".":
                 return str(parent)
@@ -139,14 +143,28 @@ class PathOverrideDialog(QDialog):
 
     def accept(self) -> None:
         problems: list[str] = []
-        if self.yt_dlp_override and validate_override_path(self.yt_dlp_override) is None:
-            problems.append(
-                f"yt-dlp override is not a valid executable file:\n  {self.yt_dlp_override}"
-            )
-        if self.ffmpeg_override and validate_override_path(self.ffmpeg_override) is None:
-            problems.append(
-                f"ffmpeg override is not a valid executable file:\n  {self.ffmpeg_override}"
-            )
+        if self.yt_dlp_override:
+            resolved_yt = validate_override_path(self.yt_dlp_override)
+            if resolved_yt is None:
+                problems.append(
+                    f"yt-dlp override is not a valid executable file:\n  {self.yt_dlp_override}"
+                )
+            elif is_inside_meipass(resolved_yt):
+                problems.append(
+                    "yt-dlp override points inside a temporary bundled folder that will be "
+                    "deleted on exit. Click 'Auto' to use the bundled binary automatically."
+                )
+        if self.ffmpeg_override:
+            resolved_ff = validate_override_path(self.ffmpeg_override)
+            if resolved_ff is None:
+                problems.append(
+                    f"ffmpeg override is not a valid executable file:\n  {self.ffmpeg_override}"
+                )
+            elif is_inside_meipass(resolved_ff):
+                problems.append(
+                    "ffmpeg override points inside a temporary bundled folder that will be "
+                    "deleted on exit. Click 'Auto' to use the bundled binary automatically."
+                )
         if problems:
             QMessageBox.warning(
                 self,

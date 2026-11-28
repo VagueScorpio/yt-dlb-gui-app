@@ -54,6 +54,7 @@ from yt_dlp_gui.core.runner import (
     UpdateYtDlpWorker,
 )
 from yt_dlp_gui.ui.theme import get_stylesheet
+from yt_dlp_gui.ui.widgets.about_dialog import AboutDialog
 from yt_dlp_gui.ui.widgets.advanced_panel import AdvancedOptionsPanel
 from yt_dlp_gui.ui.widgets.batch_panel import BatchQueuePanel
 from yt_dlp_gui.ui.widgets.collapsible_box import CollapsibleBox
@@ -87,9 +88,11 @@ class MainWindow(QMainWindow):
         self.ffmpeg_info = DependencyInfo(name="ffmpeg")
 
         self._dep_worker: DependencyCheckWorker | None = None
+        self._dep_recheck_pending: bool = False
         self._update_worker: UpdateYtDlpWorker | None = None
         self._single_worker: DownloadTaskWorker | None = None
         self._single_active: bool = False
+        self._single_stopping: bool = False
         self._update_active: bool = False
         self._finishing_threads: set[QThread] = set()
         self._batch_manager = BatchDownloadManager(parent=self)
@@ -191,6 +194,13 @@ class MainWindow(QMainWindow):
 
         row.addStretch(1)
 
+        self.about_btn = QPushButton("About / Licenses")
+        self.about_btn.setToolTip(
+            "View third-party notices, GPL-3.0 / LGPL-3.0 / MIT license texts, and bundle manifest"
+        )
+        self.about_btn.clicked.connect(self._open_about_dialog)
+        row.addWidget(self.about_btn)
+
         self.theme_toggle_btn = QPushButton("Light Theme")
         self.theme_toggle_btn.setToolTip("Switch between Dark and Light appearance")
         self.theme_toggle_btn.clicked.connect(self._toggle_theme)
@@ -250,6 +260,7 @@ class MainWindow(QMainWindow):
         # Tab 2: Batch Queue
         self.batch_panel = BatchQueuePanel()
         self.batch_panel.table.itemSelectionChanged.connect(self._refresh_command_preview)
+        self.batch_panel.queue_changed.connect(self._refresh_command_preview)
         self.mode_tabs.addTab(self.batch_panel, "Batch Queue")
 
         self.mode_tabs.currentChanged.connect(self._on_mode_tab_changed)
@@ -474,7 +485,7 @@ class MainWindow(QMainWindow):
     # State & Options Synchronization
     # ------------------------------------------------------------------
     def _sync_action_state(self) -> None:
-        """Keep pinned Download/Stop buttons and BatchQueuePanel mutually consistent."""
+        """Keep pinned Download/Stop buttons, Update button, and BatchQueuePanel mutually consistent."""
         single_running = self._single_active
         batch_running = self._batch_manager.is_running
         any_running = single_running or batch_running
@@ -487,8 +498,13 @@ class MainWindow(QMainWindow):
             self.stop_single_btn.setEnabled(self.batch_panel.stop_queue_btn.isEnabled())
             self.stop_single_btn.setText("Stop Queue")
         else:
-            self.stop_single_btn.setEnabled(single_running)
-            self.stop_single_btn.setText("Stop")
+            self.stop_single_btn.setEnabled(single_running and not self._single_stopping)
+            self.stop_single_btn.setText("Stopping..." if self._single_stopping else "Stop")
+
+        if hasattr(self, "update_yt_dlp_btn"):
+            self.update_yt_dlp_btn.setEnabled(
+                self.yt_dlp_info.found and not self._update_active and not any_running
+            )
 
         self.batch_panel.set_external_busy(single_running)
 
@@ -889,22 +905,28 @@ class MainWindow(QMainWindow):
     def _retire_thread(self, thread: QThread) -> None:
         """Schedule QThread deletion once finished and clear active references."""
         self._finishing_threads.discard(thread)
-        if self._dep_worker is thread:
+        was_dep_worker = self._dep_worker is thread
+        if was_dep_worker:
             self._dep_worker = None
         if self._update_worker is thread:
             self._update_worker = None
         if self._single_worker is thread:
             self._single_worker = None
         thread.deleteLater()
+        if was_dep_worker and self._dep_recheck_pending:
+            self._dep_recheck_pending = False
+            self.check_dependencies()
 
     # ------------------------------------------------------------------
     # Dependency Discovery & Updater
     # ------------------------------------------------------------------
     def check_dependencies(self) -> None:
         if self._dep_worker is not None and self._dep_worker.isRunning():
+            self._dep_recheck_pending = True
             return
-        self._set_badge(self.yt_dlp_badge, "yt-dlp: Checking...", "pending")
-        self._set_badge(self.ffmpeg_badge, "ffmpeg: Checking...", "pending")
+        self._dep_recheck_pending = False
+        self._set_badge(self.yt_dlp_badge, "yt-dlp: Checking...", "pending", tooltip="")
+        self._set_badge(self.ffmpeg_badge, "ffmpeg: Checking...", "pending", tooltip="")
 
         worker = DependencyCheckWorker(
             yt_dlp_override=self.settings.yt_dlp_path_override,
@@ -923,15 +945,28 @@ class MainWindow(QMainWindow):
         self.ffmpeg_info = ff_info
 
         if yt_info.found:
-            ver = f"v{yt_info.version}" if yt_info.version else "Ready"
-            suffix = " (Bundled)" if yt_info.is_bundled else ""
-            self._set_badge(
-                self.yt_dlp_badge,
-                f"{yt_info.name}: {ver}{suffix}",
-                "ok",
-                tooltip=f"Source: {yt_info.source_label}\nPath: {yt_info.path}",
+            suffix = (
+                " (Bundled)"
+                if yt_info.is_bundled
+                else (" (Updated)" if yt_info.is_managed else "")
             )
-            self.update_yt_dlp_btn.setEnabled(not self._update_active)
+            if yt_info.version:
+                self._set_badge(
+                    self.yt_dlp_badge,
+                    f"{yt_info.name}: v{yt_info.version}{suffix}",
+                    "ok",
+                    tooltip=f"Source: {yt_info.source_label}\nPath: {yt_info.path}",
+                )
+            else:
+                self._set_badge(
+                    self.yt_dlp_badge,
+                    f"{yt_info.name}: Unverified{suffix}",
+                    "warn",
+                    tooltip=(
+                        f"Source: {yt_info.source_label}\nPath: {yt_info.path}\n"
+                        "Warning: `yt-dlp --version` failed or timed out."
+                    ),
+                )
         else:
             self._set_badge(
                 self.yt_dlp_badge,
@@ -939,14 +974,25 @@ class MainWindow(QMainWindow):
                 "err",
                 tooltip="yt-dlp was not found in PATH or common locations. Click 'Paths...' to specify it.",
             )
-            self.update_yt_dlp_btn.setEnabled(False)
 
         if ff_info.found:
             suffix = " (Bundled)" if ff_info.is_bundled else ""
-            tip = f"Source: {ff_info.source_label}\nPath: {ff_info.path}"
             if ff_info.version:
-                tip += f"\nVersion: {ff_info.version}"
-            self._set_badge(self.ffmpeg_badge, f"{ff_info.name}: Ready{suffix}", "ok", tooltip=tip)
+                tip = (
+                    f"Source: {ff_info.source_label}\nPath: {ff_info.path}\n"
+                    f"Version: {ff_info.version}"
+                )
+                self._set_badge(
+                    self.ffmpeg_badge, f"{ff_info.name}: Ready{suffix}", "ok", tooltip=tip
+                )
+            else:
+                tip = (
+                    f"Source: {ff_info.source_label}\nPath: {ff_info.path}\n"
+                    "Warning: `ffmpeg -version` failed or timed out."
+                )
+                self._set_badge(
+                    self.ffmpeg_badge, f"{ff_info.name}: Unverified{suffix}", "warn", tooltip=tip
+                )
         else:
             self._set_badge(
                 self.ffmpeg_badge,
@@ -955,14 +1001,14 @@ class MainWindow(QMainWindow):
                 tooltip="ffmpeg is required for merging streams, audio extraction, and thumbnails. Click 'Paths...' to specify it.",
             )
 
+        self._sync_action_state()
         self._refresh_command_preview()
 
     @staticmethod
     def _set_badge(label: QLabel, text: str, state: str, tooltip: str = "") -> None:
         label.setText(text)
         label.setProperty("badge", state)
-        if tooltip:
-            label.setToolTip(tooltip)
+        label.setToolTip(tooltip)
         label.style().unpolish(label)
         label.style().polish(label)
 
@@ -987,17 +1033,30 @@ class MainWindow(QMainWindow):
                 )
             self.check_dependencies()
 
+    def _open_about_dialog(self) -> None:
+        dlg = AboutDialog(parent=self)
+        dlg.exec()
+
     def run_yt_dlp_update(self) -> None:
         if not self.yt_dlp_info.found or not self.yt_dlp_info.path:
             QMessageBox.warning(
                 self, "yt-dlp Not Found", "Configure a valid yt-dlp path before updating."
             )
             return
+        if self._single_active or self._batch_manager.is_running:
+            QMessageBox.information(
+                self,
+                "Download In Progress",
+                "Wait for active downloads to finish or stop them before updating yt-dlp.",
+            )
+            return
         if self._update_active:
             return
+        if self._update_worker is not None and self._update_worker.isRunning():
+            self._finishing_threads.add(self._update_worker)
         self.log_drawer.set_expanded(True)
         self._update_active = True
-        self.update_yt_dlp_btn.setEnabled(False)
+        self._sync_action_state()
         self.update_yt_dlp_btn.setText("Updating...")
         worker = UpdateYtDlpWorker(
             self.yt_dlp_info.path,
@@ -1012,8 +1071,8 @@ class MainWindow(QMainWindow):
 
     def _on_update_complete(self, success: bool, message: str) -> None:
         self._update_active = False
-        self.update_yt_dlp_btn.setEnabled(self.yt_dlp_info.found)
         self.update_yt_dlp_btn.setText("Update yt-dlp (-U)")
+        self._sync_action_state()
         self.log_console.append_line(f"[update] {'Success' if success else 'Notice'}: {message}")
         self.check_dependencies()
 
@@ -1027,6 +1086,24 @@ class MainWindow(QMainWindow):
                 "yt-dlp Not Found",
                 "yt-dlp could not be detected on this system.\n\n"
                 "Install yt-dlp or click 'Paths...' in the footer to point to the yt-dlp binary.",
+            )
+            return False
+        return True
+
+    def _ensure_output_dir_ready(self, options: DownloadOptions) -> bool:
+        if not options.output_dir:
+            QMessageBox.warning(
+                self,
+                "No Download Folder",
+                "Please choose a download folder before starting a download.",
+            )
+            self.folder_edit.setFocus()
+            return False
+        try:
+            ensure_directory(options.output_dir)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(
+                self, "Invalid Download Folder", f"Could not create folder:\n{exc}"
             )
             return False
         return True
@@ -1051,14 +1128,8 @@ class MainWindow(QMainWindow):
             return
 
         options = self.build_options()
-        if options.output_dir:
-            try:
-                ensure_directory(options.output_dir)
-            except (OSError, ValueError) as exc:
-                QMessageBox.warning(
-                    self, "Invalid Download Folder", f"Could not create folder:\n{exc}"
-                )
-                return
+        if not self._ensure_output_dir_ready(options):
+            return
 
         builder = self.create_command_builder(for_preview=False)
         try:
@@ -1078,7 +1149,9 @@ class MainWindow(QMainWindow):
         self.single_progress_bar.setValue(0)
         self.single_progress_bar.setFormat("Starting...")
         self.single_status_label.setText("Downloading...")
+        self.single_status_label.setToolTip("")
         self._single_active = True
+        self._single_stopping = False
         self._sync_action_state()
 
         if self._single_worker is not None and self._single_worker.isRunning():
@@ -1109,8 +1182,9 @@ class MainWindow(QMainWindow):
 
     def stop_single_download(self) -> None:
         if self._single_worker is not None and self._single_worker.isRunning():
+            self._single_stopping = True
             self.single_status_label.setText("Stopping...")
-            self.stop_single_btn.setEnabled(False)
+            self._sync_action_state()
             self._single_worker.cancel()
 
     def _on_single_progress(self, _task_id: str, percent: float, detail: str) -> None:
@@ -1129,21 +1203,26 @@ class MainWindow(QMainWindow):
         self, _task_id: str, exit_code: int, cancelled: bool, error_msg: str
     ) -> None:
         self._single_active = False
+        self._single_stopping = False
         if self._single_worker is not None and self._single_worker.isRunning():
             self._finishing_threads.add(self._single_worker)
         self._sync_action_state()
         if cancelled:
             self.single_progress_bar.setFormat("Stopped")
             self.single_status_label.setText("Stopped by user")
+            self.single_status_label.setToolTip("Stopped by user")
             self.log_console.append_line("--- Download stopped by user ---")
         elif exit_code == 0:
             self.single_progress_bar.setValue(100)
             self.single_progress_bar.setFormat("100% - Complete")
             self.single_status_label.setText("Download complete")
+            self.single_status_label.setToolTip("Download complete")
             self.log_console.append_line("--- Download completed successfully ---")
         else:
+            full_err = error_msg or f"Error (code {exit_code})"
             self.single_progress_bar.setFormat("Failed")
-            self.single_status_label.setText(error_msg[:48] or f"Error (code {exit_code})")
+            self.single_status_label.setText(full_err[:48])
+            self.single_status_label.setToolTip(full_err)
             self.log_console.append_line(f"--- Download failed: {error_msg} ---")
 
     # ------------------------------------------------------------------
@@ -1166,14 +1245,8 @@ class MainWindow(QMainWindow):
         if not self._ensure_yt_dlp_ready():
             return
         options = self.build_options()
-        if options.output_dir:
-            try:
-                ensure_directory(options.output_dir)
-            except (OSError, ValueError) as exc:
-                QMessageBox.warning(
-                    self, "Invalid Download Folder", f"Could not create folder:\n{exc}"
-                )
-                return
+        if not self._ensure_output_dir_ready(options):
+            return
 
         # Validate options once before mutating item statuses or starting batch
         builder = self.create_command_builder(for_preview=False)
@@ -1205,7 +1278,13 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Clean Shutdown
     # ------------------------------------------------------------------
+    @staticmethod
+    def _wait_or_detach_thread(thread: QThread | None, timeout_ms: int) -> None:
+        if thread is not None and thread.isRunning() and not thread.wait(timeout_ms):
+            thread.setParent(None)
+
     def closeEvent(self, event) -> None:
+        self._dep_recheck_pending = False
         try:
             self.config_store.save(self.collect_settings())
         except OSError:
@@ -1215,7 +1294,7 @@ class MainWindow(QMainWindow):
 
         if self._single_worker is not None and self._single_worker.isRunning():
             self._single_worker.cancel()
-            self._single_worker.wait(5000)
+            self._wait_or_detach_thread(self._single_worker, 5000)
 
         if self._batch_manager.is_running:
             self._batch_manager.stop_all()
@@ -1223,13 +1302,13 @@ class MainWindow(QMainWindow):
 
         if self._update_worker is not None and self._update_worker.isRunning():
             self._update_worker.cancel()
-            self._update_worker.wait(5000)
+            self._wait_or_detach_thread(self._update_worker, 5000)
 
         if self._dep_worker is not None and self._dep_worker.isRunning():
-            self._dep_worker.wait(5000)
+            self._dep_worker.cancel()
+            self._wait_or_detach_thread(self._dep_worker, 5000)
 
         for thread in list(self._finishing_threads):
-            if thread.isRunning():
-                thread.wait(3000)
+            self._wait_or_detach_thread(thread, 3000)
 
         super().closeEvent(event)

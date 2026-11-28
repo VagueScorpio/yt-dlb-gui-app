@@ -162,10 +162,10 @@ class CommandBuilder:
             extra = tokenize_cli_flags(raw_flags, platform_name=self.platform_name)
             cmd.extend(extra)
 
-        # 14. Target URL (use `--` separator if URL starts with `-` and `--` wasn't already supplied)
+        # 14. Target URL (use `--` separator if URL starts with `-` and custom flags don't end with `--`)
         cleaned_url = url.strip()
         if cleaned_url:
-            if cleaned_url.startswith("-") and "--" not in extra:
+            if cleaned_url.startswith("-") and not (extra and extra[-1] == "--"):
                 cmd.append("--")
             cmd.append(cleaned_url)
 

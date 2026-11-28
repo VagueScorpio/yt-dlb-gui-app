@@ -38,9 +38,16 @@ manifest = VENDOR_BIN_DIR / "BUNDLE_MANIFEST.json"
 if manifest.is_file():
     bundled_datas.append((str(manifest), "bin"))
 
-for notice_file in (ROOT / "LICENSE", ROOT / "packaging" / "THIRD_PARTY_NOTICES.txt"):
-    if notice_file.is_file():
-        bundled_datas.append((str(notice_file), "."))
+required_notices = [
+    (ROOT / "LICENSE", "."),
+    (ROOT / "packaging" / "THIRD_PARTY_NOTICES.txt", "."),
+    (ROOT / "packaging" / "licenses" / "GPL-3.0.txt", "licenses"),
+    (ROOT / "packaging" / "licenses" / "LGPL-3.0.txt", "licenses"),
+]
+for notice_file, dest_dir in required_notices:
+    if not notice_file.is_file():
+        raise SystemExit(f"ERROR: Missing required license/notice file: {notice_file}")
+    bundled_datas.append((str(notice_file), dest_dir))
 
 a = Analysis(
     [str(ROOT / "run.py")],
@@ -104,6 +111,8 @@ exe = EXE(
     name="yt-dlp-gui",
     debug=False,
     bootloader_ignore_signals=False,
+    # IMPORTANT: Keep strip=False and upx=False! Official yt-dlp binaries are themselves
+    # PyInstaller one-file executables with an appended PKG archive that strip/UPX corrupts.
     strip=False,
     upx=False,
     console=False,

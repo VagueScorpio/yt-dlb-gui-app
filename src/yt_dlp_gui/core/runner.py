@@ -7,10 +7,17 @@ import signal
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from yt_dlp_gui.core.bundled import stage_writable_yt_dlp
+from yt_dlp_gui.core.bundled import (
+    binary_filename,
+    clean_subprocess_env,
+    get_managed_bin_dir,
+    stage_writable_yt_dlp,
+)
 from yt_dlp_gui.core.command_builder import CommandBuilder, CommandBuilderError
 from yt_dlp_gui.core.config_store import ensure_directory
 from yt_dlp_gui.core.dependencies import discover_ffmpeg, discover_yt_dlp
@@ -84,7 +91,7 @@ def _terminate_process_tree_async(proc: subprocess.Popen) -> None:
 
 
 class DependencyCheckWorker(QThread):
-    """Background worker that detects yt-dlp and ffmpeg without blocking UI startup."""
+    """Background worker that detects yt-dlp and ffmpeg concurrently without blocking UI startup."""
 
     check_complete = Signal(object, object)  # (DependencyInfo, DependencyInfo)
 
@@ -97,17 +104,40 @@ class DependencyCheckWorker(QThread):
         super().__init__(parent)
         self._yt_dlp_override = yt_dlp_override
         self._ffmpeg_override = ffmpeg_override
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        """Cooperatively cancel in-flight dependency probes so shutdown completes quickly."""
+        self._cancel_event.set()
+
+    def _probe_yt_dlp(self) -> DependencyInfo:
+        try:
+            return discover_yt_dlp(
+                override_path=self._yt_dlp_override or None,
+                cancel_event=self._cancel_event,
+            )
+        except Exception:  # noqa: BLE001 - QThread boundary must always return DependencyInfo
+            return DependencyInfo(name="yt-dlp")
+
+    def _probe_ffmpeg(self) -> DependencyInfo:
+        try:
+            return discover_ffmpeg(
+                override_path=self._ffmpeg_override or None,
+                cancel_event=self._cancel_event,
+            )
+        except Exception:  # noqa: BLE001 - QThread boundary must always return DependencyInfo
+            return DependencyInfo(name="ffmpeg")
 
     def run(self) -> None:
-        try:
-            yt_info = discover_yt_dlp(override_path=self._yt_dlp_override or None)
-        except Exception:  # noqa: BLE001 - QThread boundary must always emit check_complete
-            yt_info = DependencyInfo(name="yt-dlp")
-        try:
-            ff_info = discover_ffmpeg(override_path=self._ffmpeg_override or None)
-        except Exception:  # noqa: BLE001 - QThread boundary must always emit check_complete
-            ff_info = DependencyInfo(name="ffmpeg")
-        self.check_complete.emit(yt_info, ff_info)
+        if self._cancel_event.is_set():
+            return
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            yt_future = pool.submit(self._probe_yt_dlp)
+            ff_future = pool.submit(self._probe_ffmpeg)
+            yt_info = yt_future.result()
+            ff_info = ff_future.result()
+        if not self._cancel_event.is_set():
+            self.check_complete.emit(yt_info, ff_info)
 
 
 class UpdateYtDlpWorker(QThread):
@@ -144,10 +174,15 @@ class UpdateYtDlpWorker(QThread):
             return
 
         target_exe = self._yt_dlp_path
+        newly_staged_path: Path | None = None
         if self._is_bundled:
+            managed_target = get_managed_bin_dir() / binary_filename("yt-dlp")
+            existed_before = managed_target.is_file()
             try:
                 staged = stage_writable_yt_dlp(self._yt_dlp_path)
                 target_exe = str(staged)
+                if not existed_before:
+                    newly_staged_path = staged
                 self.log_line.emit(f"[update] Staged persistent yt-dlp binary to {target_exe}")
             except OSError as exc:
                 msg = f"Failed to prepare writable yt-dlp copy for update: {exc}"
@@ -165,12 +200,16 @@ class UpdateYtDlpWorker(QThread):
             "errors": "replace",
             "bufsize": 1,
         }
+        clean_env = clean_subprocess_env()
+        if clean_env is not None:
+            popen_kwargs["env"] = clean_env
         if sys.platform.startswith("win"):
             popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         else:
             popen_kwargs["start_new_session"] = True
 
         proc: subprocess.Popen | None = None
+        succeeded = False
         try:
             proc = subprocess.Popen(cmd, **popen_kwargs)
             with self._proc_lock:
@@ -193,6 +232,7 @@ class UpdateYtDlpWorker(QThread):
             if self._cancel_event.is_set():
                 self.update_complete.emit(False, "Update cancelled.")
             elif code == 0:
+                succeeded = True
                 self.update_complete.emit(True, last_line or "yt-dlp is up to date.")
             else:
                 self.update_complete.emit(
@@ -210,6 +250,11 @@ class UpdateYtDlpWorker(QThread):
                     pass
             with self._proc_lock:
                 self._proc = None
+            if not succeeded and newly_staged_path is not None:
+                try:
+                    newly_staged_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 class DownloadTaskWorker(QThread):
@@ -265,7 +310,7 @@ class DownloadTaskWorker(QThread):
             if self.external_terminal:
                 self._run_external(resolved_cwd)
             else:
-                self._run_internal()
+                self._run_internal(resolved_cwd)
         except Exception as exc:  # noqa: BLE001 - QThread boundary must always emit task_finished
             msg = f"Unexpected download worker error: {exc}"
             self.log_line.emit(self.task_id, f"[error] {msg}")
@@ -311,7 +356,7 @@ class DownloadTaskWorker(QThread):
                 self._proc = None
             cleanup_temp_script(spec)
 
-    def _run_internal(self) -> None:
+    def _run_internal(self, cwd: str | None = None) -> None:
         popen_kwargs: dict = {
             "stdout": subprocess.PIPE,
             "stderr": subprocess.STDOUT,
@@ -320,6 +365,11 @@ class DownloadTaskWorker(QThread):
             "errors": "replace",
             "bufsize": 1,
         }
+        if cwd:
+            popen_kwargs["cwd"] = cwd
+        clean_env = clean_subprocess_env()
+        if clean_env is not None:
+            popen_kwargs["env"] = clean_env
         if sys.platform.startswith("win"):
             popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         else:
@@ -411,8 +461,8 @@ class BatchDownloadManager(QObject):
     def wait_all(self, timeout_ms: int = 3000) -> None:
         """Wait for all active and finishing QThread workers to exit cleanly."""
         for worker in list(self._active_workers.values()) + list(self._finishing_workers):
-            if worker.isRunning():
-                worker.wait(timeout_ms)
+            if worker.isRunning() and not worker.wait(timeout_ms):
+                worker.setParent(None)
 
     def start(
         self,
@@ -439,7 +489,7 @@ class BatchDownloadManager(QObject):
         self._pump_queue()
 
     def stop_all(self) -> None:
-        if not self.is_running:
+        if not self.is_running or self._stopping:
             return
         self._stopping = True
         # Mark remaining pending items as stopped
