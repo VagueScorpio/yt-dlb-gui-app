@@ -244,3 +244,34 @@ def test_preview_renders_placeholder_when_url_blank() -> None:
     preview = builder.format_preview(DownloadOptions(), "")
     assert "yt-dlp" in preview
     assert "<URL>" in preview
+
+
+def test_clip_end_zero_with_blank_start_is_rejected() -> None:
+    builder = CommandBuilder()
+    with pytest.raises(CommandBuilderError, match="earlier than End Time"):
+        builder.build(DownloadOptions(clip_start="", clip_end="00:00"), SAMPLE_URL)
+    with pytest.raises(CommandBuilderError, match="earlier than End Time"):
+        builder.build(DownloadOptions(clip_start="", clip_end="00:00:00"), SAMPLE_URL)
+
+
+def test_control_characters_in_inputs_are_rejected() -> None:
+    builder = CommandBuilder()
+    with pytest.raises(CommandBuilderError, match="control characters"):
+        builder.build(DownloadOptions(), "https://example.com/v\r\n--exec calc")
+    with pytest.raises(CommandBuilderError, match="control characters"):
+        builder.build(DownloadOptions(), "https://example.com/v\x00x")
+    with pytest.raises(CommandBuilderError, match="control characters"):
+        builder.build(
+            DownloadOptions(
+                filename_preset=FilenameTemplatePreset.CUSTOM,
+                custom_filename_template="%(title)s\n.%(ext)s",
+            ),
+            SAMPLE_URL,
+        )
+
+
+def test_leading_double_dash_in_custom_flags_does_not_duplicate_separator() -> None:
+    builder = CommandBuilder()
+    cmd = builder.build(DownloadOptions(custom_raw_flags="-- --extra-url"), "-weird-id")
+    assert cmd.count("--") == 1
+    assert cmd[-3:] == ["--", "--extra-url", "-weird-id"]

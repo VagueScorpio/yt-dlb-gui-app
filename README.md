@@ -22,7 +22,7 @@ All subsequent launches automatically prefer the updated binary (while automatic
 
 GitHub Actions automatically builds and smoke-tests both standalone binaries on every push to `standalone-exe` and publishes release assets on `v*-standalone` tags:
 
-1. Open the repository's **Actions** tab → **Build Standalone Executables** workflow (or **Releases** for tagged standalone releases).
+1. Open the repository's **Actions** tab → **Build & Test Standalone Executables (standalone-exe)** workflow (or **Releases** for tagged standalone releases).
 2. Download:
    - **Windows 11:** `yt-dlp-gui-windows-x64.exe` (double-click to run — zero setup!)
    - **Linux (x86_64, glibc 2.35+ / Ubuntu 22.04+ / Linux Mint 21+ / Debian 12+):** `yt-dlp-gui-linux-x64` (`chmod +x yt-dlp-gui-linux-x64 && ./yt-dlp-gui-linux-x64`)

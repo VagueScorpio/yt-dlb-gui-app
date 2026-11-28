@@ -111,6 +111,24 @@ def run_self_test(
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(argv) if argv is not None else list(sys.argv)
+    args = raw_argv[1:]
+    if any(flag in args for flag in ("-h", "--help")):
+        if sys.stdout is not None:
+            print(
+                f"{APP_NAME} v{__version__}\n"
+                "Usage: yt-dlp-gui [OPTIONS]\n\n"
+                "Options:\n"
+                "  -h, --help                 Show this help message and exit\n"
+                "  -V, --version              Show application version and exit\n"
+                "  --self-test                Verify Qt, dependencies, and command builder headlessly\n"
+                "  --require-bundled          Require bundled binaries during --self-test\n"
+                "  --self-test-out <PATH>     Write --self-test JSON report to PATH"
+            )
+        return 0
+    if any(flag in args for flag in ("-V", "--version")):
+        if sys.stdout is not None:
+            print(f"{APP_NAME} {__version__}")
+        return 0
     if "--self-test" in raw_argv:
         require_bundled = "--require-bundled" in raw_argv
         output_file: str | None = None

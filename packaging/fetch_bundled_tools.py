@@ -178,6 +178,8 @@ def _extract_ffmpeg_from_zip(archive: Path, out_bin_dir: Path) -> list[Path]:
                 extracted.append(target)
                 wanted.discard(member_lower)
     if wanted:
+        for partial in extracted:
+            partial.unlink(missing_ok=True)
         raise RuntimeError(f"Missing expected binaries in FFmpeg zip: {sorted(wanted)}")
     return extracted
 
@@ -200,6 +202,8 @@ def _extract_ffmpeg_from_tar_xz(archive: Path, out_bin_dir: Path) -> list[Path]:
                 extracted.append(target)
                 wanted.discard(member_name)
     if wanted:
+        for partial in extracted:
+            partial.unlink(missing_ok=True)
         raise RuntimeError(f"Missing expected binaries in FFmpeg tar.xz: {sorted(wanted)}")
     return extracted
 

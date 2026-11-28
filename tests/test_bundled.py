@@ -294,3 +294,13 @@ def test_about_dialog_displays_bundled_licenses_and_manifest(
         "GNU LGPL-3.0 (PySide6)",
         "Bundle Manifest",
     ]
+
+
+def test_app_cli_help_and_version_exit_cleanly(capsys) -> None:
+    assert app_main(["yt-dlp-gui", "--help"]) == 0
+    help_out = capsys.readouterr().out
+    assert "--self-test" in help_out
+
+    assert app_main(["yt-dlp-gui", "--version"]) == 0
+    ver_out = capsys.readouterr().out
+    assert "yt-dlp GUI" in ver_out

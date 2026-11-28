@@ -119,3 +119,11 @@ def test_config_store_load_handles_corrupted_utf8_and_wrong_types(tmp_path: Path
     assert loaded2.batch_concurrency == 2
     assert isinstance(loaded2.output_dir, str) and len(loaded2.output_dir) > 0
     assert loaded2.theme == "dark"
+
+
+def test_config_store_load_handles_utf8_bom(tmp_path: Path) -> None:
+    cfg = tmp_path / "settings.json"
+    cfg.write_bytes(b'\xef\xbb\xbf{"theme": "light", "batch_concurrency": 3}')
+    loaded = ConfigStore(config_file=cfg).load()
+    assert loaded.theme == "light"
+    assert loaded.batch_concurrency == 3

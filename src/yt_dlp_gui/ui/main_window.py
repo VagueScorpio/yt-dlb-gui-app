@@ -489,9 +489,10 @@ class MainWindow(QMainWindow):
         single_running = self._single_active
         batch_running = self._batch_manager.is_running
         any_running = single_running or batch_running
+        busy_for_download = any_running or self._update_active
         on_batch_tab = self.mode_tabs.currentWidget() is self.batch_panel
 
-        self.download_btn.setEnabled(not any_running)
+        self.download_btn.setEnabled(not busy_for_download)
         self.download_btn.setText("Start Queue" if on_batch_tab else "Download")
 
         if batch_running:
@@ -506,7 +507,7 @@ class MainWindow(QMainWindow):
                 self.yt_dlp_info.found and not self._update_active and not any_running
             )
 
-        self.batch_panel.set_external_busy(single_running)
+        self.batch_panel.set_external_busy(single_running or self._update_active)
 
     def current_quality(self) -> QualityPreset:
         try:
@@ -1111,11 +1112,11 @@ class MainWindow(QMainWindow):
     def start_single_download(self) -> None:
         if self.mode_tabs.currentWidget() is self.batch_panel:
             # If user hits primary button while on Batch tab, start batch queue
-            if not self._single_active and not self._batch_manager.is_running:
+            if not self._single_active and not self._batch_manager.is_running and not self._update_active:
                 self.batch_panel._on_start_clicked()
             return
 
-        if self._single_active or self._batch_manager.is_running:
+        if self._single_active or self._batch_manager.is_running or self._update_active:
             return
 
         url = self.url_input.text().strip()
@@ -1240,7 +1241,7 @@ class MainWindow(QMainWindow):
         self._batch_manager.queue_finished.connect(self._on_batch_finished)
 
     def _start_batch_queue(self, items: list[QueueItem], concurrency: int) -> None:
-        if not items or self._single_active or self._batch_manager.is_running:
+        if not items or self._single_active or self._batch_manager.is_running or self._update_active:
             return
         if not self._ensure_yt_dlp_ready():
             return

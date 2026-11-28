@@ -252,7 +252,7 @@ class ConfigStore:
         settings = AppSettings()
         if self.config_file.is_file():
             try:
-                raw = json.loads(self.config_file.read_text(encoding="utf-8"))
+                raw = json.loads(self.config_file.read_text(encoding="utf-8-sig"))
                 if isinstance(raw, dict):
                     valid_fields = {f.name for f in fields(AppSettings)}
                     for key, value in raw.items():

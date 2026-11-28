@@ -323,3 +323,32 @@ def test_close_event_survives_unwritable_config(qtbot, tmp_path: Path, monkeypat
     monkeypatch.setattr(win.config_store, "save", broken_save)
     # Must not raise unhandled OSError (F-006)
     win.close()
+
+
+def test_downloads_are_blocked_while_yt_dlp_update_is_running(
+    qtbot, tmp_path: Path, monkeypatch
+) -> None:
+    win = _make_window(qtbot, tmp_path)
+    slow_upd = _make_mock_yt_dlp(
+        tmp_path,
+        monkeypatch,
+        name="slow-upd-yt-dlp",
+        body="import time; print('Checking update...', flush=True); time.sleep(0.4)\n",
+    )
+    win.yt_dlp_info = DependencyInfo(name="yt-dlp", path=str(slow_upd), version="2026.11.23")
+    win.url_input.setText("https://example.com/watch?v=9999")
+    win.batch_panel.add_urls(["https://example.com/watch?v=8888"])
+
+    win.run_yt_dlp_update()
+    assert win._update_active is True
+    assert win.download_btn.isEnabled() is False
+    assert win.batch_panel.start_queue_btn.isEnabled() is False
+    assert win.batch_panel.retry_failed_btn.isEnabled() is False
+
+    # Programmatic calls during update must also be ignored
+    win.start_single_download()
+    assert win._single_active is False
+
+    qtbot.waitUntil(lambda: not win._update_active, timeout=5000)
+    assert win.download_btn.isEnabled() is True
+    assert win.batch_panel.start_queue_btn.isEnabled() is True

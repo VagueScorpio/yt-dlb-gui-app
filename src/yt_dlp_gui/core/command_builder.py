@@ -162,12 +162,20 @@ class CommandBuilder:
             extra = tokenize_cli_flags(raw_flags, platform_name=self.platform_name)
             cmd.extend(extra)
 
-        # 14. Target URL (use `--` separator if URL starts with `-` and custom flags don't end with `--`)
+        # 14. Target URL (use `--` separator if URL starts with `-` unless custom flags already open/end with `--`)
         cleaned_url = url.strip()
         if cleaned_url:
-            if cleaned_url.startswith("-") and not (extra and extra[-1] == "--"):
+            if cleaned_url.startswith("-") and not (
+                extra and (extra[0] == "--" or extra[-1] == "--")
+            ):
                 cmd.append("--")
             cmd.append(cleaned_url)
+
+        for arg in cmd:
+            if any(ch in arg for ch in ("\x00", "\r", "\n")):
+                raise CommandBuilderError(
+                    "Command arguments cannot contain newline or NUL control characters."
+                )
 
         return cmd
 
@@ -257,9 +265,10 @@ class CommandBuilder:
             return None
         start_sec = _parse_timestamp_seconds(s, "Start Time") if s else None
         end_sec = _parse_timestamp_seconds(e, "End Time") if e else None
-        if start_sec is not None and end_sec is not None and start_sec >= end_sec:
+        effective_start = start_sec if start_sec is not None else 0.0
+        if end_sec is not None and effective_start >= end_sec:
             raise CommandBuilderError(
-                f"Start Time ({s}) must be earlier than End Time ({e})."
+                f"Start Time ({s or '00:00:00'}) must be earlier than End Time ({e})."
             )
         start_val = s or "00:00:00"
         end_val = e or "inf"
