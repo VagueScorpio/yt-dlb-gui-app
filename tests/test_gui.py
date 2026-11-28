@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import stat
-import sys
 from pathlib import Path
 
 from PySide6.QtWidgets import QMessageBox, QProgressBar
 
+from tests import make_fake_binary
 from yt_dlp_gui.core.config_store import ConfigStore
 from yt_dlp_gui.core.models import (
     AppSettings,
@@ -31,7 +30,7 @@ def _make_window(qtbot, tmp_path: Path) -> MainWindow:
 
 
 def _make_mock_yt_dlp(tmp_path: Path, body: str | None = None, name: str = "mock-yt-dlp") -> Path:
-    """Create a cross-platform runnable mock yt-dlp script (shebang on POSIX, .cmd on Windows)."""
+    """Create a cross-platform runnable mock yt-dlp script."""
     if body is None:
         body = (
             "import sys, time\n"
@@ -44,22 +43,7 @@ def _make_mock_yt_dlp(tmp_path: Path, body: str | None = None, name: str = "mock
             "    print('ERROR: simulated download failure', flush=True)\n"
             "    sys.exit(1)\n"
         )
-
-    if sys.platform.startswith("win"):
-        py_file = tmp_path / f"{name}_impl.py"
-        py_file.write_text(body, encoding="utf-8")
-        cmd_file = tmp_path / f"{name}.cmd"
-        cmd_file.write_text(
-            f'@echo off\r\n"{sys.executable}" "{py_file}" %*\r\n',
-            encoding="utf-8",
-            newline="",
-        )
-        return cmd_file
-
-    script = tmp_path / name
-    script.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
-    script.chmod(script.stat().st_mode | stat.S_IEXEC)
-    return script
+    return make_fake_binary(tmp_path, name, body)
 
 
 def test_defaults_and_live_command_preview(qtbot, tmp_path: Path) -> None:
