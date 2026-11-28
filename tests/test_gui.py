@@ -30,8 +30,18 @@ def _make_window(qtbot, tmp_path: Path) -> MainWindow:
     return win
 
 
-def _make_mock_yt_dlp(tmp_path: Path, body: str | None = None, name: str = "mock-yt-dlp") -> Path:
-    """Create a cross-platform runnable mock yt-dlp script (shebang on POSIX, .cmd on Windows)."""
+def _make_mock_yt_dlp(
+    tmp_path: Path,
+    monkeypatch,
+    body: str | None = None,
+    name: str = "mock-yt-dlp",
+) -> Path:
+    """Create a cross-platform runnable mock yt-dlp script.
+
+    On POSIX, creates an executable `#!` script. On Windows, writes a `.py` script
+    and transparently dispatches `[script.py, ...]` to `[sys.executable, script.py, ...]`
+    so real `python.exe` subprocesses run without `cmd.exe` choking on `<` in `-f` flags.
+    """
     if body is None:
         body = (
             "import sys, time\n"
@@ -46,15 +56,22 @@ def _make_mock_yt_dlp(tmp_path: Path, body: str | None = None, name: str = "mock
         )
 
     if sys.platform.startswith("win"):
-        py_file = tmp_path / f"{name}_impl.py"
+        import subprocess as _sp
+
+        py_file = tmp_path / f"{name}.py"
         py_file.write_text(body, encoding="utf-8")
-        cmd_file = tmp_path / f"{name}.cmd"
-        cmd_file.write_text(
-            f'@echo off\r\n"{sys.executable}" "{py_file}" %*\r\n',
-            encoding="utf-8",
-            newline="",
-        )
-        return cmd_file
+
+        if not getattr(_sp.Popen, "_yt_dlp_gui_test_wrapped", False):
+            real_popen = _sp.Popen
+
+            def _popen_dispatch(args, *pargs, **kwargs):
+                if isinstance(args, list) and args and str(args[0]).endswith(".py"):
+                    args = [sys.executable, *args]
+                return real_popen(args, *pargs, **kwargs)
+
+            _popen_dispatch._yt_dlp_gui_test_wrapped = True  # type: ignore[attr-defined]
+            monkeypatch.setattr(_sp, "Popen", _popen_dispatch)
+        return py_file
 
     script = tmp_path / name
     script.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
@@ -156,9 +173,11 @@ def test_fallback_ffmpeg_passes_ffmpeg_location(qtbot, tmp_path: Path) -> None:
     assert cmd[cmd.index("--ffmpeg-location") + 1] == "/opt/custom/ffmpeg"
 
 
-def test_single_download_end_to_end_and_cancellation(qtbot, tmp_path: Path) -> None:
+def test_single_download_end_to_end_and_cancellation(
+    qtbot, tmp_path: Path, monkeypatch
+) -> None:
     win = _make_window(qtbot, tmp_path)
-    mock_bin = _make_mock_yt_dlp(tmp_path)
+    mock_bin = _make_mock_yt_dlp(tmp_path, monkeypatch)
     win.yt_dlp_info = DependencyInfo(name="yt-dlp", path=str(mock_bin), version="2026.05.12")
     win.url_input.setText("https://example.com/watch?v=1234")
 
@@ -175,6 +194,7 @@ def test_single_download_end_to_end_and_cancellation(qtbot, tmp_path: Path) -> N
     # Test cancellation on a slow mock script (F-007)
     slow_bin = _make_mock_yt_dlp(
         tmp_path,
+        monkeypatch,
         name="slow-yt-dlp",
         body=(
             "import time\n"
@@ -190,32 +210,37 @@ def test_single_download_end_to_end_and_cancellation(qtbot, tmp_path: Path) -> N
     assert win.single_progress_bar.format() == "Stopped"
 
 
-def test_batch_queue_concurrent_execution_clear_and_retry(qtbot, tmp_path: Path) -> None:
+def test_batch_queue_concurrent_execution_clear_and_retry(
+    qtbot, tmp_path: Path, monkeypatch
+) -> None:
     win = _make_window(qtbot, tmp_path)
     flag_file = tmp_path / "allow_retry_success.flag"
     active_dir = tmp_path / "active"
     active_dir.mkdir()
-    peak_file = tmp_path / "peak_concurrency.txt"
+    peak_dir = tmp_path / "peaks"
+    peak_dir.mkdir()
 
     mock_bin = _make_mock_yt_dlp(
         tmp_path,
+        monkeypatch,
         name="batch-yt-dlp",
         body=(
             "import os, sys, time\n"
             "from pathlib import Path\n"
             f"active_dir = Path({str(active_dir)!r})\n"
-            f"peak_file = Path({str(peak_file)!r})\n"
+            f"peak_dir = Path({str(peak_dir)!r})\n"
             f"flag_file = Path({str(flag_file)!r})\n"
             "url = sys.argv[-1]\n"
-            "marker = active_dir / f'{os.getpid()}_{time.time_ns()}'\n"
+            "tag = f'{os.getpid()}_{time.time_ns()}'\n"
+            "marker = active_dir / tag\n"
             "marker.write_text('1', encoding='utf-8')\n"
             "try:\n"
             "    cur = len(list(active_dir.iterdir()))\n"
-            "    prev = int(peak_file.read_text(encoding='utf-8')) if peak_file.exists() else 0\n"
-            "    if cur > prev:\n"
-            "        peak_file.write_text(str(cur), encoding='utf-8')\n"
             "    print(f'[download] Destination: /tmp/Demo Video {url[-4:]}.f251-drc.webm', flush=True)\n"
             "    print('[download]  50.0% of   10.00MiB at    5.00MiB/s ETA 00:01', flush=True)\n"
+            "    time.sleep(0.15)\n"
+            "    cur = max(cur, len(list(active_dir.iterdir())))\n"
+            "    (peak_dir / tag).write_text(str(cur), encoding='utf-8')\n"
             "    time.sleep(0.2)\n"
             "    if 'FAIL' in url and not flag_file.exists():\n"
             "        print('ERROR: simulated download failure', flush=True)\n"
@@ -244,9 +269,10 @@ def test_batch_queue_concurrent_execution_clear_and_retry(qtbot, tmp_path: Path)
     assert win.download_btn.isEnabled() is False
     assert win.batch_panel.clear_completed_btn.isEnabled() is False
 
-    qtbot.waitUntil(lambda: not win._batch_manager.is_running, timeout=8000)
+    qtbot.waitUntil(lambda: not win._batch_manager.is_running, timeout=10000)
 
-    assert int(peak_file.read_text(encoding="utf-8")) >= 2
+    observed_peaks = [int(p.read_text(encoding="utf-8")) for p in peak_dir.iterdir()]
+    assert max(observed_peaks, default=0) >= 2
 
     statuses = [item.status for item in win.batch_panel._items.values()]
     assert statuses.count(QueueItemStatus.COMPLETED) == 2
@@ -266,7 +292,7 @@ def test_batch_queue_concurrent_execution_clear_and_retry(qtbot, tmp_path: Path)
     # Now allow retry to succeed and exercise retry_failed() end-to-end (F-031)
     flag_file.write_text("ok", encoding="utf-8")
     win.batch_panel.retry_failed()
-    qtbot.waitUntil(lambda: not win._batch_manager.is_running, timeout=8000)
+    qtbot.waitUntil(lambda: not win._batch_manager.is_running, timeout=10000)
     remaining = list(win.batch_panel._items.values())
     assert len(remaining) == 1
     assert remaining[0].status is QueueItemStatus.COMPLETED
@@ -282,7 +308,7 @@ def test_path_override_dialog_validation(qtbot, tmp_path: Path, monkeypatch) -> 
     assert len(warnings) == 1
     assert dlg.result() == 0  # Rejected
 
-    valid_bin = _make_mock_yt_dlp(tmp_path, name="valid-yt")
+    valid_bin = _make_mock_yt_dlp(tmp_path, monkeypatch, name="valid-yt")
     dlg.yt_dlp_edit.setText(str(valid_bin))
     dlg.accept()
     assert dlg.result() == 1  # Accepted
