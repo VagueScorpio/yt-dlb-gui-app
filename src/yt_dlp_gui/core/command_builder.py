@@ -15,6 +15,12 @@ from yt_dlp_gui.core.models import (
 
 TIMESTAMP_RE = re.compile(r"^(?:(?P<h>\d{1,3}):)?(?P<m>\d{1,2}):(?P<s>\d{2})(?P<frac>\.\d+)?$")
 _WIN_DISPLAY_META = set(' \t"&|<>^()%;!$')
+_WIN_BS_QUOTE_RE = re.compile(r'(\\*)"')
+_WIN_TRAILING_BS_RE = re.compile(r"(\\+)$")
+_CONTAINER_EXTS: dict[VideoContainer, tuple[str, str]] = {
+    VideoContainer.MP4: ("mp4", "m4a"),
+    VideoContainer.WEBM: ("webm", "webm"),
+}
 
 
 class CommandBuilderError(ValueError):
@@ -34,13 +40,10 @@ def tokenize_cli_flags(raw_flags: str, *, platform_name: str | None = None) -> l
         return tokens
 
     # With posix=False, shlex keeps outer matching quotes on tokens; strip them cleanly.
-    cleaned: list[str] = []
-    for tok in tokens:
-        if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'"):
-            cleaned.append(tok[1:-1])
-        else:
-            cleaned.append(tok)
-    return cleaned
+    return [
+        tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'") else tok
+        for tok in tokens
+    ]
 
 
 def _parse_timestamp_seconds(value: str, label: str) -> float:
@@ -148,7 +151,7 @@ class CommandBuilder:
 
         # 11. Download archive
         if options.use_download_archive:
-            archive_path = self._resolve_archive_path(output_dir)
+            archive_path = str(Path(output_dir) / "archive.txt") if output_dir else "archive.txt"
             cmd.extend(["--download-archive", archive_path])
 
         # 12. Internal runner progress formatting
@@ -189,65 +192,31 @@ class CommandBuilder:
     @staticmethod
     def _build_format_args(options: DownloadOptions) -> list[str]:
         if options.is_audio_mode:
-            if options.audio_format is AudioFormat.MP3:
-                return ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
-            if options.audio_format is AudioFormat.M4A:
-                return [
-                    "-f",
-                    "ba[ext=m4a]/ba/b",
-                    "-x",
-                    "--audio-format",
-                    "m4a",
-                    "--audio-quality",
-                    "0",
-                ]
-            if options.audio_format is AudioFormat.FLAC:
-                return ["-x", "--audio-format", "flac", "--audio-quality", "0"]
-            if options.audio_format is AudioFormat.OPUS:
-                return ["-x", "--audio-format", "opus", "--audio-quality", "0"]
-            return ["-x", "--audio-format", "wav", "--audio-quality", "0"]
+            prefix = ["-f", "ba[ext=m4a]/ba/b"] if options.audio_format is AudioFormat.M4A else []
+            return [
+                *prefix,
+                "-x",
+                "--audio-format",
+                options.audio_format.name.lower(),
+                "--audio-quality",
+                "0",
+            ]
 
-        # Video mode
         max_h = options.quality.max_height
+        h = f"[height<={max_h}]" if max_h is not None else ""
+        base = f"bv*{h}+ba/b{h}"
         container = options.video_container
 
-        if container is VideoContainer.MP4:
-            if max_h is not None:
-                fmt = (
-                    f"bv*[height<={max_h}][ext=mp4]+ba[ext=m4a]/"
-                    f"b[height<={max_h}][ext=mp4]/"
-                    f"bv*[height<={max_h}]+ba/"
-                    f"b[height<={max_h}]"
-                )
-            else:
-                fmt = "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b"
-            return ["-f", fmt, "--merge-output-format", "mp4"]
-
-        if container is VideoContainer.NATIVE:
-            if max_h is not None:
-                fmt = f"bv*[height<={max_h}]+ba/b[height<={max_h}]"
-            else:
-                fmt = "bv*+ba/b"
-            return ["-f", fmt]
-
-        if container is VideoContainer.MKV:
-            if max_h is not None:
-                fmt = f"bv*[height<={max_h}]+ba/b[height<={max_h}]"
-            else:
-                fmt = "bv*+ba/b"
-            return ["-f", fmt, "--merge-output-format", "mkv"]
-
-        # VideoContainer.WEBM
-        if max_h is not None:
-            fmt = (
-                f"bv*[height<={max_h}][ext=webm]+ba[ext=webm]/"
-                f"b[height<={max_h}][ext=webm]/"
-                f"bv*[height<={max_h}]+ba/"
-                f"b[height<={max_h}]"
-            )
+        if container in _CONTAINER_EXTS:
+            v_ext, a_ext = _CONTAINER_EXTS[container]
+            fmt = f"bv*{h}[ext={v_ext}]+ba[ext={a_ext}]/b{h}[ext={v_ext}]/{base}"
         else:
-            fmt = "bv*[ext=webm]+ba[ext=webm]/b[ext=webm]/bv*+ba/b"
-        return ["-f", fmt, "--merge-output-format", "webm"]
+            fmt = base
+
+        args = ["-f", fmt]
+        if container is not VideoContainer.NATIVE:
+            args.extend(["--merge-output-format", container.name.lower()])
+        return args
 
     @staticmethod
     def _build_download_section(start: str, end: str) -> str | None:
@@ -265,38 +234,15 @@ class CommandBuilder:
         end_val = e or "inf"
         return f"*{start_val}-{end_val}"
 
-    @staticmethod
-    def _resolve_archive_path(output_dir: str) -> str:
-        if output_dir:
-            return str(Path(output_dir) / "archive.txt")
-        return "archive.txt"
-
 
 def _quote_windows_display_arg(arg: str) -> str:
     """Quote an argument for Windows CommandLineToArgvW / terminal display."""
-    needs_quotes = not arg or any(ch in _WIN_DISPLAY_META for ch in arg)
-    if not needs_quotes:
+    if arg and not any(ch in _WIN_DISPLAY_META for ch in arg):
         return arg
-
     # Follow Windows CRT CommandLineToArgvW backslash-doubling rules before `"` and end quote
-    out: list[str] = ['"']
-    bs_count = 0
-    for ch in arg:
-        if ch == "\\":
-            bs_count += 1
-        elif ch == '"':
-            out.append("\\" * (bs_count * 2 + 1))
-            out.append('"')
-            bs_count = 0
-        else:
-            if bs_count:
-                out.append("\\" * bs_count)
-                bs_count = 0
-            out.append(ch)
-    if bs_count:
-        out.append("\\" * (bs_count * 2))
-    out.append('"')
-    return "".join(out)
+    escaped = _WIN_BS_QUOTE_RE.sub(lambda m: m.group(1) * 2 + r'\"', arg)
+    escaped = _WIN_TRAILING_BS_RE.sub(lambda m: m.group(1) * 2, escaped)
+    return f'"{escaped}"'
 
 
 def format_command_for_display(args: list[str], platform_name: str | None = None) -> str:

@@ -7,6 +7,8 @@ import signal
 import subprocess
 import sys
 import threading
+from collections import deque
+from collections.abc import Callable
 
 from PySide6.QtCore import QObject, QThread, Signal
 
@@ -27,48 +29,45 @@ from yt_dlp_gui.core.terminal_launcher import (
 )
 
 
+def _signal_posix(proc: subprocess.Popen, sig: int, fallback: Callable[[], None]) -> None:
+    """Send `sig` to `proc`'s process group only when isolated from our own group."""
+    own_pgid = os.getpgid(0)
+    try:
+        target_pgid = os.getpgid(proc.pid)
+        if target_pgid != own_pgid:
+            os.killpg(target_pgid, sig)
+        else:
+            fallback()
+    except (OSError, ProcessLookupError):
+        fallback()
+
+
 def _terminate_process_tree(proc: subprocess.Popen) -> None:
     """Gracefully terminate a subprocess and its children, with force-kill fallback."""
     if proc.poll() is not None:
         return
+    is_win = sys.platform.startswith("win")
     try:
-        if sys.platform.startswith("win"):
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if is_win:
             try:
                 subprocess.run(
                     ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                     capture_output=True,
                     timeout=5.0,
                     check=False,
-                    creationflags=creationflags,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
             except (OSError, subprocess.SubprocessError):
                 proc.terminate()
         else:
-            own_pgid = os.getpgid(0)
-            try:
-                target_pgid = os.getpgid(proc.pid)
-                if target_pgid != own_pgid:
-                    os.killpg(target_pgid, signal.SIGTERM)
-                else:
-                    proc.terminate()
-            except (OSError, ProcessLookupError):
-                proc.terminate()
+            _signal_posix(proc, signal.SIGTERM, proc.terminate)
         try:
             proc.wait(timeout=3.0)
         except subprocess.TimeoutExpired:
-            if sys.platform.startswith("win"):
+            if is_win:
                 proc.kill()
             else:
-                own_pgid = os.getpgid(0)
-                try:
-                    target_pgid = os.getpgid(proc.pid)
-                    if target_pgid != own_pgid:
-                        os.killpg(target_pgid, signal.SIGKILL)
-                    else:
-                        proc.kill()
-                except (OSError, ProcessLookupError):
-                    proc.kill()
+                _signal_posix(proc, signal.SIGKILL, proc.kill)
     except OSError:
         pass
 
@@ -80,6 +79,57 @@ def _terminate_process_tree_async(proc: subprocess.Popen) -> None:
         args=(proc,),
         daemon=True,
     ).start()
+
+
+def _piped_popen_kwargs() -> dict:
+    """Return cross-platform Popen kwargs for line-buffered UTF-8 piped subprocesses."""
+    kwargs: dict = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "bufsize": 1,
+    }
+    if sys.platform.startswith("win"):
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    else:
+        kwargs["start_new_session"] = True
+    return kwargs
+
+
+class _CancellableProcessWorker(QThread):
+    """Base QThread for workers that manage a cancellable child subprocess."""
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._cancel_event = threading.Event()
+        self._proc_lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+
+    def cancel(self) -> None:
+        """Request cancellation and terminate the running subprocess without blocking UI."""
+        self._cancel_event.set()
+        with self._proc_lock:
+            proc = self._proc
+        if proc is not None:
+            _terminate_process_tree_async(proc)
+
+    def _register_process(self, proc: subprocess.Popen) -> None:
+        with self._proc_lock:
+            self._proc = proc
+            should_cancel = self._cancel_event.is_set()
+        if should_cancel:
+            _terminate_process_tree(proc)
+
+    def _clear_process(self, proc: subprocess.Popen | None = None) -> None:
+        if proc is not None and proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+        with self._proc_lock:
+            self._proc = None
 
 
 class DependencyCheckWorker(QThread):
@@ -109,7 +159,7 @@ class DependencyCheckWorker(QThread):
         self.check_complete.emit(yt_info, ff_info)
 
 
-class UpdateYtDlpWorker(QThread):
+class UpdateYtDlpWorker(_CancellableProcessWorker):
     """Runs `yt-dlp -U` in the background and streams output to the log drawer."""
 
     log_line = Signal(str)
@@ -118,17 +168,6 @@ class UpdateYtDlpWorker(QThread):
     def __init__(self, yt_dlp_path: str, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._yt_dlp_path = yt_dlp_path
-        self._cancel_event = threading.Event()
-        self._proc_lock = threading.Lock()
-        self._proc: subprocess.Popen | None = None
-
-    def cancel(self) -> None:
-        """Request cancellation and terminate the running update process without blocking UI."""
-        self._cancel_event.set()
-        with self._proc_lock:
-            proc = self._proc
-        if proc is not None:
-            _terminate_process_tree_async(proc)
 
     def run(self) -> None:
         if self._cancel_event.is_set():
@@ -137,27 +176,11 @@ class UpdateYtDlpWorker(QThread):
 
         cmd = [self._yt_dlp_path, "-U"]
         self.log_line.emit(f"$ {self._yt_dlp_path} -U")
-        popen_kwargs: dict = {
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.STDOUT,
-            "text": True,
-            "encoding": "utf-8",
-            "errors": "replace",
-            "bufsize": 1,
-        }
-        if sys.platform.startswith("win"):
-            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        else:
-            popen_kwargs["start_new_session"] = True
 
         proc: subprocess.Popen | None = None
         try:
-            proc = subprocess.Popen(cmd, **popen_kwargs)
-            with self._proc_lock:
-                self._proc = proc
-                should_cancel = self._cancel_event.is_set()
-            if should_cancel:
-                _terminate_process_tree(proc)
+            proc = subprocess.Popen(cmd, **_piped_popen_kwargs())
+            self._register_process(proc)
 
             last_line = ""
             if proc.stdout is not None:
@@ -183,16 +206,10 @@ class UpdateYtDlpWorker(QThread):
             self.log_line.emit(msg)
             self.update_complete.emit(False, msg)
         finally:
-            if proc is not None and proc.stdout is not None:
-                try:
-                    proc.stdout.close()
-                except OSError:
-                    pass
-            with self._proc_lock:
-                self._proc = None
+            self._clear_process(proc)
 
 
-class DownloadTaskWorker(QThread):
+class DownloadTaskWorker(_CancellableProcessWorker):
     """Executes a single yt-dlp command either internally or in an external terminal."""
 
     log_line = Signal(str, str)  # task_id, text
@@ -214,17 +231,6 @@ class DownloadTaskWorker(QThread):
         self.cmd_args = cmd_args
         self.external_terminal = external_terminal
         self.output_dir = output_dir
-        self._cancel_event = threading.Event()
-        self._proc_lock = threading.Lock()
-        self._proc: subprocess.Popen | None = None
-
-    def cancel(self) -> None:
-        """Request cancellation and terminate the running subprocess without blocking UI."""
-        self._cancel_event.set()
-        with self._proc_lock:
-            proc = self._proc
-        if proc is not None:
-            _terminate_process_tree_async(proc)
 
     def run(self) -> None:
         try:
@@ -247,19 +253,26 @@ class DownloadTaskWorker(QThread):
             else:
                 self._run_internal()
         except Exception as exc:  # noqa: BLE001 - QThread boundary must always emit task_finished
-            msg = f"Unexpected download worker error: {exc}"
-            self.log_line.emit(self.task_id, f"[error] {msg}")
-            self.task_finished.emit(self.task_id, 1, False, msg)
+            self._fail(f"Unexpected download worker error: {exc}")
+
+    def _fail(self, msg: str) -> None:
+        self.log_line.emit(self.task_id, f"[error] {msg}")
+        self.task_finished.emit(self.task_id, 1, False, msg)
+
+    def _finish_process(self, exit_code: int, error_msg: str) -> None:
+        if self._cancel_event.is_set():
+            self.task_finished.emit(self.task_id, exit_code, True, "Stopped by user.")
+        elif exit_code == 0:
+            self.progress_updated.emit(self.task_id, 100.0, "Completed")
+            self.task_finished.emit(self.task_id, 0, False, "")
+        else:
+            self.task_finished.emit(self.task_id, exit_code, False, error_msg)
 
     def _run_external(self, cwd: str | None) -> None:
         spec = None
         try:
             proc, spec = launch_in_external_terminal(self.cmd_args, cwd=cwd)
-            with self._proc_lock:
-                self._proc = proc
-                should_cancel = self._cancel_event.is_set()
-            if should_cancel:
-                _terminate_process_tree(proc)
+            self._register_process(proc)
 
             self.log_line.emit(
                 self.task_id,
@@ -269,51 +282,19 @@ class DownloadTaskWorker(QThread):
                 self.task_id, 0.0, f"Running in {spec.terminal_name}..."
             )
             exit_code = proc.wait()
-            cancelled = self._cancel_event.is_set()
-            if cancelled:
-                self.task_finished.emit(self.task_id, exit_code, True, "Stopped by user.")
-            elif exit_code == 0:
-                self.progress_updated.emit(self.task_id, 100.0, "Completed")
-                self.task_finished.emit(self.task_id, 0, False, "")
-            else:
-                self.task_finished.emit(
-                    self.task_id,
-                    exit_code,
-                    False,
-                    f"External terminal exited with code {exit_code}.",
-                )
+            self._finish_process(exit_code, f"External terminal exited with code {exit_code}.")
         except (TerminalLaunchError, OSError) as exc:
-            msg = str(exc)
-            self.log_line.emit(self.task_id, f"[error] {msg}")
-            self.task_finished.emit(self.task_id, 1, False, msg)
+            self._fail(str(exc))
         finally:
-            with self._proc_lock:
-                self._proc = None
+            self._clear_process()
             cleanup_temp_script(spec)
 
     def _run_internal(self) -> None:
-        popen_kwargs: dict = {
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.STDOUT,
-            "text": True,
-            "encoding": "utf-8",
-            "errors": "replace",
-            "bufsize": 1,
-        }
-        if sys.platform.startswith("win"):
-            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        else:
-            popen_kwargs["start_new_session"] = True
-
         last_error_line = ""
         proc: subprocess.Popen | None = None
         try:
-            proc = subprocess.Popen(self.cmd_args, **popen_kwargs)
-            with self._proc_lock:
-                self._proc = proc
-                should_cancel = self._cancel_event.is_set()
-            if should_cancel:
-                _terminate_process_tree(proc)
+            proc = subprocess.Popen(self.cmd_args, **_piped_popen_kwargs())
+            self._register_process(proc)
 
             if proc.stdout is not None:
                 for raw in proc.stdout:
@@ -338,27 +319,13 @@ class DownloadTaskWorker(QThread):
                         break
 
             exit_code = proc.wait()
-            cancelled = self._cancel_event.is_set()
-            if cancelled:
-                self.task_finished.emit(self.task_id, exit_code, True, "Stopped by user.")
-            elif exit_code == 0:
-                self.progress_updated.emit(self.task_id, 100.0, "Completed")
-                self.task_finished.emit(self.task_id, 0, False, "")
-            else:
-                err = last_error_line or f"yt-dlp exited with code {exit_code}."
-                self.task_finished.emit(self.task_id, exit_code, False, err)
+            self._finish_process(
+                exit_code, last_error_line or f"yt-dlp exited with code {exit_code}."
+            )
         except OSError as exc:
-            msg = f"Failed to start yt-dlp: {exc}"
-            self.log_line.emit(self.task_id, f"[error] {msg}")
-            self.task_finished.emit(self.task_id, 1, False, msg)
+            self._fail(f"Failed to start yt-dlp: {exc}")
         finally:
-            if proc is not None and proc.stdout is not None:
-                try:
-                    proc.stdout.close()
-                except OSError:
-                    pass
-            with self._proc_lock:
-                self._proc = None
+            self._clear_process(proc)
 
 
 class BatchDownloadManager(QObject):
@@ -373,7 +340,7 @@ class BatchDownloadManager(QObject):
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._pending: list[QueueItem] = []
+        self._pending: deque[QueueItem] = deque()
         self._active_workers: dict[str, DownloadTaskWorker] = {}
         self._finishing_workers: set[DownloadTaskWorker] = set()
         self._options: DownloadOptions | None = None
@@ -387,6 +354,11 @@ class BatchDownloadManager(QObject):
     @property
     def is_running(self) -> bool:
         return bool(self._active_workers or self._pending)
+
+    def _emit_finished(self) -> None:
+        self.queue_finished.emit(
+            self._completed_count, self._failed_count, self._stopped_count
+        )
 
     def wait_all(self, timeout_ms: int = 3000) -> None:
         """Wait for all active and finishing QThread workers to exit cleanly."""
@@ -403,7 +375,7 @@ class BatchDownloadManager(QObject):
     ) -> None:
         if self.is_running:
             return
-        self._pending = list(items)
+        self._pending = deque(items)
         self._options = options
         self._builder = builder
         self._max_concurrency = max(1, min(3, max_concurrency))
@@ -424,13 +396,11 @@ class BatchDownloadManager(QObject):
         self._stopping = True
         # Mark remaining pending items as stopped
         while self._pending:
-            item = self._pending.pop(0)
+            item = self._pending.popleft()
             self._stopped_count += 1
             self.item_status_changed.emit(item.id, QueueItemStatus.STOPPED, "Stopped")
         if not self._active_workers:
-            self.queue_finished.emit(
-                self._completed_count, self._failed_count, self._stopped_count
-            )
+            self._emit_finished()
             return
         for worker in list(self._active_workers.values()):
             worker.cancel()
@@ -438,9 +408,7 @@ class BatchDownloadManager(QObject):
     def _pump_queue(self) -> None:
         if self._stopping:
             if not self._active_workers:
-                self.queue_finished.emit(
-                    self._completed_count, self._failed_count, self._stopped_count
-                )
+                self._emit_finished()
             return
 
         if self._options is None or self._builder is None:
@@ -451,7 +419,7 @@ class BatchDownloadManager(QObject):
             and self._pending
             and not self._stopping
         ):
-            item = self._pending.pop(0)
+            item = self._pending.popleft()
             try:
                 cmd = self._builder.build(
                     self._options,
@@ -474,17 +442,15 @@ class BatchDownloadManager(QObject):
                 parent=self,
             )
             worker.log_line.connect(self._on_worker_log)
-            worker.progress_updated.connect(self._on_worker_progress)
-            worker.title_detected.connect(self._on_worker_title)
+            worker.progress_updated.connect(self.item_progress_changed)
+            worker.title_detected.connect(self.item_title_changed)
             worker.task_finished.connect(self._on_worker_finished)
             worker.finished.connect(lambda w=worker: self._cleanup_worker(w))
             self._active_workers[item.id] = worker
             worker.start()
 
         if not self._active_workers and not self._pending:
-            self.queue_finished.emit(
-                self._completed_count, self._failed_count, self._stopped_count
-            )
+            self._emit_finished()
 
     def _cleanup_worker(self, worker: DownloadTaskWorker) -> None:
         # Remove from _active_workers if a thread somehow exited without task_finished
@@ -496,12 +462,6 @@ class BatchDownloadManager(QObject):
 
     def _on_worker_log(self, task_id: str, line: str) -> None:
         self.log_line.emit(f"[{task_id[:6]}] {line}")
-
-    def _on_worker_progress(self, task_id: str, percent: float, detail: str) -> None:
-        self.item_progress_changed.emit(task_id, percent, detail)
-
-    def _on_worker_title(self, task_id: str, title: str) -> None:
-        self.item_title_changed.emit(task_id, title)
 
     def _on_worker_finished(
         self, task_id: str, exit_code: int, cancelled: bool, error_msg: str

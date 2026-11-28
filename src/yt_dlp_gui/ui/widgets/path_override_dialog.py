@@ -39,15 +39,9 @@ class PathOverrideDialog(QDialog):
         self._detected_ffmpeg = detected_ffmpeg
         self.setWindowTitle("Dependency Path Overrides")
         self.setMinimumWidth(560)
-        self._build_ui(yt_dlp_override, ffmpeg_override, detected_yt_dlp, detected_ffmpeg)
+        self._build_ui(yt_dlp_override, ffmpeg_override)
 
-    def _build_ui(
-        self,
-        yt_dlp_override: str,
-        ffmpeg_override: str,
-        detected_yt_dlp: str | None,
-        detected_ffmpeg: str | None,
-    ) -> None:
+    def _build_ui(self, yt_dlp_override: str, ffmpeg_override: str) -> None:
         root = QVBoxLayout(self)
         root.setSpacing(12)
 
@@ -62,43 +56,12 @@ class PathOverrideDialog(QDialog):
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(10)
 
-        # yt-dlp
-        grid.addWidget(QLabel("yt-dlp Executable:"), 0, 0)
-        self.yt_dlp_edit = QLineEdit(yt_dlp_override)
-        self.yt_dlp_edit.setPlaceholderText(detected_yt_dlp or "Auto-detect yt-dlp")
-        grid.addWidget(self.yt_dlp_edit, 0, 1)
-
-        yt_browse = QPushButton("Browse...")
-        yt_browse.clicked.connect(
-            lambda: self._browse_binary(
-                self.yt_dlp_edit, "Select yt-dlp Executable", self._detected_yt_dlp
-            )
+        self.yt_dlp_edit = self._add_binary_row(
+            grid, 0, "yt-dlp", yt_dlp_override, self._detected_yt_dlp
         )
-        grid.addWidget(yt_browse, 0, 2)
-
-        yt_clear = QPushButton("Auto")
-        yt_clear.setToolTip("Clear override and use auto-detection")
-        yt_clear.clicked.connect(self.yt_dlp_edit.clear)
-        grid.addWidget(yt_clear, 0, 3)
-
-        # ffmpeg
-        grid.addWidget(QLabel("ffmpeg Executable:"), 1, 0)
-        self.ffmpeg_edit = QLineEdit(ffmpeg_override)
-        self.ffmpeg_edit.setPlaceholderText(detected_ffmpeg or "Auto-detect ffmpeg")
-        grid.addWidget(self.ffmpeg_edit, 1, 1)
-
-        ff_browse = QPushButton("Browse...")
-        ff_browse.clicked.connect(
-            lambda: self._browse_binary(
-                self.ffmpeg_edit, "Select ffmpeg Executable", self._detected_ffmpeg
-            )
+        self.ffmpeg_edit = self._add_binary_row(
+            grid, 1, "ffmpeg", ffmpeg_override, self._detected_ffmpeg
         )
-        grid.addWidget(ff_browse, 1, 2)
-
-        ff_clear = QPushButton("Auto")
-        ff_clear.setToolTip("Clear override and use auto-detection")
-        ff_clear.clicked.connect(self.ffmpeg_edit.clear)
-        grid.addWidget(ff_clear, 1, 3)
 
         grid.setColumnStretch(1, 1)
         root.addLayout(grid)
@@ -113,6 +76,31 @@ class PathOverrideDialog(QDialog):
         btn_row.addStretch(1)
         btn_row.addWidget(buttons)
         root.addLayout(btn_row)
+
+    def _add_binary_row(
+        self,
+        grid: QGridLayout,
+        row: int,
+        tool: str,
+        override: str,
+        detected: str | None,
+    ) -> QLineEdit:
+        grid.addWidget(QLabel(f"{tool} Executable:"), row, 0)
+        edit = QLineEdit(override)
+        edit.setPlaceholderText(detected or f"Auto-detect {tool}")
+        grid.addWidget(edit, row, 1)
+
+        browse_btn = QPushButton("Browse...")
+        browse_btn.clicked.connect(
+            lambda: self._browse_binary(edit, f"Select {tool} Executable", detected)
+        )
+        grid.addWidget(browse_btn, row, 2)
+
+        clear_btn = QPushButton("Auto")
+        clear_btn.setToolTip("Clear override and use auto-detection")
+        clear_btn.clicked.connect(edit.clear)
+        grid.addWidget(clear_btn, row, 3)
+        return edit
 
     def _resolve_start_dir(self, raw_text: str, detected_fallback: str | None) -> str:
         for candidate_str in (raw_text.strip(), (detected_fallback or "").strip()):
@@ -138,15 +126,14 @@ class PathOverrideDialog(QDialog):
             target_edit.setText(file_path)
 
     def accept(self) -> None:
-        problems: list[str] = []
-        if self.yt_dlp_override and validate_override_path(self.yt_dlp_override) is None:
-            problems.append(
-                f"yt-dlp override is not a valid executable file:\n  {self.yt_dlp_override}"
+        problems = [
+            f"{tool} override is not a valid executable file:\n  {override}"
+            for tool, override in (
+                ("yt-dlp", self.yt_dlp_override),
+                ("ffmpeg", self.ffmpeg_override),
             )
-        if self.ffmpeg_override and validate_override_path(self.ffmpeg_override) is None:
-            problems.append(
-                f"ffmpeg override is not a valid executable file:\n  {self.ffmpeg_override}"
-            )
+            if override and validate_override_path(override) is None
+        ]
         if problems:
             QMessageBox.warning(
                 self,

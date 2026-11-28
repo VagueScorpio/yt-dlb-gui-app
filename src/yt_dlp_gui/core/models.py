@@ -4,6 +4,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import TypeVar
+
+_EnumT = TypeVar("_EnumT", bound=Enum)
+
+
+def parse_enum(enum_cls: type[_EnumT], value: object, default: _EnumT) -> _EnumT:
+    """Parse an enum member from `value`, returning `default` if invalid."""
+    try:
+        return enum_cls(value)
+    except ValueError:
+        return default
 
 
 class QualityPreset(str, Enum):
@@ -76,9 +87,7 @@ class BrowserCookieSource(str, Enum):
 
     @property
     def cli_value(self) -> str | None:
-        if self is BrowserCookieSource.NONE:
-            return None
-        return self.value.lower()
+        return None if self is BrowserCookieSource.NONE else self.value.lower()
 
 
 class SponsorBlockMode(str, Enum):
@@ -88,11 +97,13 @@ class SponsorBlockMode(str, Enum):
 
     @property
     def cli_value(self) -> str | None:
-        if self is SponsorBlockMode.SPONSORS_ONLY:
-            return "sponsor"
-        if self is SponsorBlockMode.REMOVE_ALL:
-            return "all"
-        return None
+        return _SPONSORBLOCK_CLI.get(self)
+
+
+_SPONSORBLOCK_CLI: dict[SponsorBlockMode, str] = {
+    SponsorBlockMode.SPONSORS_ONLY: "sponsor",
+    SponsorBlockMode.REMOVE_ALL: "all",
+}
 
 
 class QueueItemStatus(str, Enum):
@@ -162,6 +173,11 @@ class DependencyInfo:
     @property
     def found(self) -> bool:
         return bool(self.path)
+
+    @property
+    def explicit_path(self) -> str | None:
+        """Return resolved path only when overridden or discovered outside system PATH."""
+        return self.path if self.path and (self.is_override or not self.in_path) else None
 
 
 @dataclass

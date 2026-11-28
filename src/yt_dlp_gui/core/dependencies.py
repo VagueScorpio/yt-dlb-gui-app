@@ -7,10 +7,12 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from yt_dlp_gui.core.models import DependencyInfo
+
+_FFMPEG_VERSION_RE = re.compile(r"ffmpeg version\s+([^\s]+)", re.IGNORECASE)
 
 
 def _subprocess_creationflags() -> int:
@@ -20,12 +22,9 @@ def _subprocess_creationflags() -> int:
 
 
 def _is_executable_file(path: Path, platform_name: str | None = None) -> bool:
-    plat = platform_name or sys.platform
     if not path.is_file():
         return False
-    if plat.startswith("win"):
-        return True
-    return os.access(path, os.X_OK)
+    return (platform_name or sys.platform).startswith("win") or os.access(path, os.X_OK)
 
 
 def _iter_winget_matches(winget_pkgs: Path, exe: str, max_depth: int = 4) -> Iterator[Path]:
@@ -73,7 +72,7 @@ def _candidate_search_paths(
         program_data = Path(os.environ.get("ProgramData", r"C:\ProgramData"))
         userprofile = Path(os.environ.get("USERPROFILE", str(home)))
 
-        for fixed in (
+        yield from (
             local_appdata / "Microsoft" / "WinGet" / "Links" / exe,
             userprofile / "scoop" / "shims" / exe,
             program_data / "chocolatey" / "bin" / exe,
@@ -81,8 +80,7 @@ def _candidate_search_paths(
             program_files / binary_name / exe,
             program_files / binary_name / "bin" / exe,
             Path(r"C:\ffmpeg\bin") / exe,
-        ):
-            yield fixed
+        )
 
         # Only scan WinGet Packages if all fixed paths missed
         yield from _iter_winget_matches(
@@ -91,15 +89,14 @@ def _candidate_search_paths(
         return
 
     # Linux / macOS
-    for fixed in (
+    yield from (
         Path("/usr/local/bin") / binary_name,
         home / ".local" / "bin" / binary_name,
         Path("/usr/bin") / binary_name,
         Path("/snap/bin") / binary_name,
         Path("/opt/homebrew/bin") / binary_name,
         home / "bin" / binary_name,
-    ):
-        yield fixed
+    )
 
 
 def validate_override_path(
@@ -155,11 +152,11 @@ def _find_executable_detailed(
     return None, False, False
 
 
-def query_yt_dlp_version(executable: str, timeout: float = 8.0) -> str | None:
-    """Run `yt-dlp --version` and return the version string."""
+def _query_first_output_line(executable: str, flag: str, timeout: float) -> str | None:
+    """Run `[executable, flag]` and return the first non-empty stdout line, if any."""
     try:
         proc = subprocess.run(
-            [executable, "--version"],
+            [executable, flag],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -176,58 +173,40 @@ def query_yt_dlp_version(executable: str, timeout: float = 8.0) -> str | None:
     return None
 
 
+def query_yt_dlp_version(executable: str, timeout: float = 8.0) -> str | None:
+    """Run `yt-dlp --version` and return the version string."""
+    return _query_first_output_line(executable, "--version", timeout)
+
+
 def query_ffmpeg_version(executable: str, timeout: float = 8.0) -> str | None:
     """Run `ffmpeg -version` and extract the concise version token."""
-    try:
-        proc = subprocess.run(
-            [executable, "-version"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            check=False,
-            creationflags=_subprocess_creationflags(),
-        )
-        if proc.returncode == 0 and proc.stdout:
-            lines = proc.stdout.strip().splitlines()
-            if not lines:
-                return None
-            first_line = lines[0]
-            match = re.search(r"ffmpeg version\s+([^\s]+)", first_line, re.IGNORECASE)
-            if match:
-                return match.group(1)
-            return first_line[:40]
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return None
+    first_line = _query_first_output_line(executable, "-version", timeout)
+    if not first_line:
+        return None
+    match = _FFMPEG_VERSION_RE.search(first_line)
+    return match.group(1) if match else first_line[:40]
+
+
+def _discover_dependency(
+    name: str,
+    version_fn: Callable[[str], str | None],
+    override_path: str | None = None,
+) -> DependencyInfo:
+    path, is_override, in_path = _find_executable_detailed(name, override_path=override_path)
+    return DependencyInfo(
+        name=name,
+        path=path,
+        version=version_fn(path) if path else None,
+        is_override=is_override,
+        in_path=in_path,
+    )
 
 
 def discover_yt_dlp(override_path: str | None = None) -> DependencyInfo:
     """Discover yt-dlp binary and its version."""
-    path, is_override, in_path = _find_executable_detailed(
-        "yt-dlp", override_path=override_path
-    )
-    version = query_yt_dlp_version(path) if path else None
-    return DependencyInfo(
-        name="yt-dlp",
-        path=path,
-        version=version,
-        is_override=is_override,
-        in_path=in_path,
-    )
+    return _discover_dependency("yt-dlp", query_yt_dlp_version, override_path)
 
 
 def discover_ffmpeg(override_path: str | None = None) -> DependencyInfo:
     """Discover ffmpeg binary and its version."""
-    path, is_override, in_path = _find_executable_detailed(
-        "ffmpeg", override_path=override_path
-    )
-    version = query_ffmpeg_version(path) if path else None
-    return DependencyInfo(
-        name="ffmpeg",
-        path=path,
-        version=version,
-        is_override=is_override,
-        in_path=in_path,
-    )
+    return _discover_dependency("ffmpeg", query_ffmpeg_version, override_path)
