@@ -968,7 +968,10 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Single Download Execution
     # ------------------------------------------------------------------
-    def _ensure_yt_dlp_ready(self) -> bool:
+    def _prepare_download(
+        self, sample_url: str
+    ) -> tuple[DownloadOptions, CommandBuilder, list[str]] | None:
+        """Validate yt-dlp availability, output folder, and options before starting."""
         if not self.yt_dlp_info.found:
             QMessageBox.warning(
                 self,
@@ -976,8 +979,30 @@ class MainWindow(QMainWindow):
                 "yt-dlp could not be detected on this system.\n\n"
                 "Install yt-dlp or click 'Paths...' in the footer to point to the yt-dlp binary.",
             )
-            return False
-        return True
+            return None
+
+        options = self.build_options()
+        if options.output_dir:
+            try:
+                ensure_directory(options.output_dir)
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(
+                    self, "Invalid Download Folder", f"Could not create folder:\n{exc}"
+                )
+                return None
+
+        builder = self.create_command_builder(for_preview=False)
+        try:
+            cmd = builder.build(
+                options,
+                sample_url,
+                for_internal_runner=not options.run_in_external_terminal,
+            )
+        except CommandBuilderError as exc:
+            QMessageBox.warning(self, "Invalid Options", str(exc))
+            return None
+
+        return options, builder, cmd
 
     def start_single_download(self) -> None:
         if self.mode_tabs.currentWidget() is self.batch_panel:
@@ -995,29 +1020,10 @@ class MainWindow(QMainWindow):
             self.url_input.setFocus()
             return
 
-        if not self._ensure_yt_dlp_ready():
+        prepared = self._prepare_download(url)
+        if prepared is None:
             return
-
-        options = self.build_options()
-        if options.output_dir:
-            try:
-                ensure_directory(options.output_dir)
-            except (OSError, ValueError) as exc:
-                QMessageBox.warning(
-                    self, "Invalid Download Folder", f"Could not create folder:\n{exc}"
-                )
-                return
-
-        builder = self.create_command_builder(for_preview=False)
-        try:
-            cmd = builder.build(
-                options,
-                url,
-                for_internal_runner=not options.run_in_external_terminal,
-            )
-        except CommandBuilderError as exc:
-            QMessageBox.warning(self, "Invalid Options", str(exc))
-            return
+        options, _builder, cmd = prepared
 
         if not options.run_in_external_terminal:
             self.log_drawer.set_expanded(True)
@@ -1111,28 +1117,13 @@ class MainWindow(QMainWindow):
     def _start_batch_queue(self, items: list[QueueItem], concurrency: int) -> None:
         if not items or self._single_active or self._batch_manager.is_running:
             return
-        if not self._ensure_yt_dlp_ready():
-            return
-        options = self.build_options()
-        if options.output_dir:
-            try:
-                ensure_directory(options.output_dir)
-            except (OSError, ValueError) as exc:
-                QMessageBox.warning(
-                    self, "Invalid Download Folder", f"Could not create folder:\n{exc}"
-                )
-                return
-
         # Validate options once before mutating item statuses or starting batch
-        builder = self.create_command_builder(for_preview=False)
-        try:
-            builder.build(options, items[0].url)
-        except CommandBuilderError as exc:
-            QMessageBox.warning(self, "Invalid Options", str(exc))
+        prepared = self._prepare_download(items[0].url)
+        if prepared is None:
             return
+        options, builder, _cmd = prepared
 
         self.batch_panel.mark_items_queued(items)
-
         if not options.run_in_external_terminal:
             self.log_drawer.set_expanded(True)
 
