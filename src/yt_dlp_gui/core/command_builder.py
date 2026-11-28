@@ -15,6 +15,8 @@ from yt_dlp_gui.core.models import (
 
 TIMESTAMP_RE = re.compile(r"^(?:(?P<h>\d{1,3}):)?(?P<m>\d{1,2}):(?P<s>\d{2})(?P<frac>\.\d+)?$")
 _WIN_DISPLAY_META = set(' \t"&|<>^()%;!$')
+_WIN_BS_QUOTE_RE = re.compile(r'(\\*)"')
+_WIN_TRAILING_BS_RE = re.compile(r"(\\+)$")
 _CONTAINER_EXTS: dict[VideoContainer, tuple[str, str]] = {
     VideoContainer.MP4: ("mp4", "m4a"),
     VideoContainer.WEBM: ("webm", "webm"),
@@ -149,7 +151,7 @@ class CommandBuilder:
 
         # 11. Download archive
         if options.use_download_archive:
-            archive_path = self._resolve_archive_path(output_dir)
+            archive_path = str(Path(output_dir) / "archive.txt") if output_dir else "archive.txt"
             cmd.extend(["--download-archive", archive_path])
 
         # 12. Internal runner progress formatting
@@ -232,38 +234,15 @@ class CommandBuilder:
         end_val = e or "inf"
         return f"*{start_val}-{end_val}"
 
-    @staticmethod
-    def _resolve_archive_path(output_dir: str) -> str:
-        if output_dir:
-            return str(Path(output_dir) / "archive.txt")
-        return "archive.txt"
-
 
 def _quote_windows_display_arg(arg: str) -> str:
     """Quote an argument for Windows CommandLineToArgvW / terminal display."""
-    needs_quotes = not arg or any(ch in _WIN_DISPLAY_META for ch in arg)
-    if not needs_quotes:
+    if arg and not any(ch in _WIN_DISPLAY_META for ch in arg):
         return arg
-
     # Follow Windows CRT CommandLineToArgvW backslash-doubling rules before `"` and end quote
-    out: list[str] = ['"']
-    bs_count = 0
-    for ch in arg:
-        if ch == "\\":
-            bs_count += 1
-        elif ch == '"':
-            out.append("\\" * (bs_count * 2 + 1))
-            out.append('"')
-            bs_count = 0
-        else:
-            if bs_count:
-                out.append("\\" * bs_count)
-                bs_count = 0
-            out.append(ch)
-    if bs_count:
-        out.append("\\" * (bs_count * 2))
-    out.append('"')
-    return "".join(out)
+    escaped = _WIN_BS_QUOTE_RE.sub(lambda m: m.group(1) * 2 + r'\"', arg)
+    escaped = _WIN_TRAILING_BS_RE.sub(lambda m: m.group(1) * 2, escaped)
+    return f'"{escaped}"'
 
 
 def format_command_for_display(args: list[str], platform_name: str | None = None) -> str:
