@@ -101,6 +101,8 @@ def test_find_executable_missing_returns_none(monkeypatch) -> None:
 def test_clean_subprocess_env_restores_ld_library_path_and_strips_meipass_qt_vars(
     tmp_path: Path, monkeypatch
 ) -> None:
+    import os
+
     from yt_dlp_gui.core.bundled import clean_subprocess_env, is_inside_meipass
 
     meipass = tmp_path / "_MEI_TEST"
@@ -113,9 +115,9 @@ def test_clean_subprocess_env_restores_ld_library_path_and_strips_meipass_qt_var
 
     base = {
         "PATH": "/usr/bin",
-        "LD_LIBRARY_PATH": f"{meipass}:/usr/lib",
+        "LD_LIBRARY_PATH": f"{meipass}{os.pathsep}/usr/lib",
         "LD_LIBRARY_PATH_ORIG": "/custom/orig/lib",
-        "QT_PLUGIN_PATH": f"{meipass}/PySide6/Qt/plugins:/usr/lib/qt6/plugins",
+        "QT_PLUGIN_PATH": f"{meipass}/PySide6/Qt/plugins{os.pathsep}/usr/lib/qt6/plugins",
         "QML2_IMPORT_PATH": f"{meipass}/PySide6/Qt/qml",
         "_MEIPASS2": str(meipass),
     }

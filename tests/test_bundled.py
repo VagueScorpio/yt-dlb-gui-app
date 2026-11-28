@@ -35,6 +35,7 @@ def _set_user_config_env(tmp_path: Path, monkeypatch) -> Path:
 
 
 _FAKE_TOOL_MARKER = "# FAKE_BUNDLED_TOOL\n"
+_FAKE_TOOL_MARKER_PREFIX = b"# FAKE_BUNDLED_TOOL"
 
 
 def _make_fake_tool(directory: Path, name: str, py_body: str, monkeypatch) -> Path:
@@ -47,11 +48,10 @@ def _make_fake_tool(directory: Path, name: str, py_body: str, monkeypatch) -> Pa
     directory.mkdir(parents=True, exist_ok=True)
     if sys.platform.startswith("win"):
         exe = directory / binary_filename(name)
-        exe.write_text(f"{_FAKE_TOOL_MARKER}{py_body}", encoding="utf-8")
+        exe.write_text(f"{_FAKE_TOOL_MARKER}{py_body}", encoding="utf-8", newline="\n")
 
         if not getattr(subprocess.Popen, "_yt_dlp_gui_bundled_wrapped", False):
             real_popen = subprocess.Popen
-            marker_bytes = _FAKE_TOOL_MARKER.encode("utf-8")
 
             def _popen_dispatch(args, *pargs, **kwargs):
                 if isinstance(args, list) and args:
@@ -61,7 +61,7 @@ def _make_fake_tool(directory: Path, name: str, py_body: str, monkeypatch) -> Pa
                             raw = exe_path.read_bytes()
                         except OSError:
                             raw = b""
-                        if raw.startswith(marker_bytes):
+                        if raw.startswith(_FAKE_TOOL_MARKER_PREFIX):
                             runner_py = Path(f"{exe_path}.runner.py")
                             runner_py.write_bytes(raw)
                             args = [sys.executable, str(runner_py), *args[1:]]
