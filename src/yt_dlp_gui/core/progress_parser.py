@@ -29,6 +29,21 @@ PLAYLIST_ITEM_RE = re.compile(
 _FORMAT_SUFFIX_RE = re.compile(r"\.f(?:hls-)?\d+(?:-[A-Za-z0-9_]+)?\.[^.]+$")
 
 
+_PATH_EVENT_RULES: tuple[tuple[re.Pattern[str], float | None, str, str | None], ...] = (
+    (DESTINATION_RE, None, "Downloading", None),
+    (ALREADY_DOWNLOADED_RE, 100.0, "Already downloaded", "Already downloaded"),
+    (MERGER_RE, 99.0, "Merging", "Merging audio & video..."),
+    (EXTRACT_AUDIO_RE, 99.0, "Extracting Audio", "Extracting audio..."),
+)
+
+_POSTPROC_PREFIXES: tuple[tuple[str | tuple[str, ...], str], ...] = (
+    ("[EmbedThumbnail]", "Embedding thumbnail..."),
+    ("[Metadata]", "Embedding metadata..."),
+    ("[SponsorBlock]", "Applying SponsorBlock..."),
+    (("[SubtitlesConvertor]", "[EmbedSubtitle]"), "Processing subtitles..."),
+)
+
+
 @dataclass
 class ProgressEvent:
     """Structured event parsed from a single yt-dlp output line."""
@@ -61,9 +76,7 @@ def parse_yt_dlp_line(line: str) -> ProgressEvent | None:
     m = PROGRESS_RE.match(stripped)
     if m:
         percent = min(100.0, max(0.0, float(m.group("percent"))))
-        size = m.group("size")
-        speed = m.group("speed")
-        eta = m.group("eta")
+        size, speed, eta = m.group("size"), m.group("speed"), m.group("eta")
         parts = [f"{percent:.1f}%"]
         if size:
             parts.append(f"of {size}")
@@ -80,44 +93,16 @@ def parse_yt_dlp_line(line: str) -> ProgressEvent | None:
             detail=" ".join(parts),
         )
 
-    m = DESTINATION_RE.match(stripped)
-    if m:
-        title = _title_from_path(m.group("path"))
-        return ProgressEvent(
-            phase="Downloading",
-            detected_title=title,
-            detail=f"Downloading: {title}",
-        )
-
-    m = ALREADY_DOWNLOADED_RE.match(stripped)
-    if m:
-        title = _title_from_path(m.group("path"))
-        return ProgressEvent(
-            percent=100.0,
-            phase="Already downloaded",
-            detected_title=title,
-            detail="Already downloaded",
-        )
-
-    m = MERGER_RE.match(stripped)
-    if m:
-        title = _title_from_path(m.group("path"))
-        return ProgressEvent(
-            percent=99.0,
-            phase="Merging",
-            detected_title=title,
-            detail="Merging audio & video...",
-        )
-
-    m = EXTRACT_AUDIO_RE.match(stripped)
-    if m:
-        title = _title_from_path(m.group("path"))
-        return ProgressEvent(
-            percent=99.0,
-            phase="Extracting Audio",
-            detected_title=title,
-            detail="Extracting audio...",
-        )
+    for pattern, percent, phase, detail in _PATH_EVENT_RULES:
+        m = pattern.match(stripped)
+        if m:
+            title = _title_from_path(m.group("path"))
+            return ProgressEvent(
+                percent=percent,
+                phase=phase,
+                detected_title=title,
+                detail=detail if detail is not None else f"Downloading: {title}",
+            )
 
     m = PLAYLIST_ITEM_RE.match(stripped)
     if m:
@@ -126,13 +111,8 @@ def parse_yt_dlp_line(line: str) -> ProgressEvent | None:
             detail=f"Playlist item {m.group('index')} of {m.group('total')}",
         )
 
-    if stripped.startswith("[EmbedThumbnail]"):
-        return ProgressEvent(phase="Post-processing", detail="Embedding thumbnail...")
-    if stripped.startswith("[Metadata]"):
-        return ProgressEvent(phase="Post-processing", detail="Embedding metadata...")
-    if stripped.startswith("[SponsorBlock]"):
-        return ProgressEvent(phase="Post-processing", detail="Applying SponsorBlock...")
-    if stripped.startswith(("[SubtitlesConvertor]", "[EmbedSubtitle]")):
-        return ProgressEvent(phase="Post-processing", detail="Processing subtitles...")
+    for prefix, detail in _POSTPROC_PREFIXES:
+        if stripped.startswith(prefix):
+            return ProgressEvent(phase="Post-processing", detail=detail)
 
     return None
