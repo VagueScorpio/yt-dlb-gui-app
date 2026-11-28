@@ -222,12 +222,19 @@ jobs:
           TARGET_SHA: ${{ github.sha }}
         run: |
           ls -lh release-artifacts/
+          NOTES="Self-contained standalone executables bundling Python, PySide6 (Qt6), yt-dlp, and GPL-3.0 FFmpeg/ffprobe. No Python or external tools required. Linux x64 built against Ubuntu 22.04 (glibc 2.35+). See attached THIRD_PARTY_NOTICES.txt, GPL-3.0.txt, LGPL-3.0.txt, and LICENSE (also viewable inside the app via About / Licenses)."
           if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" release-artifacts/* --repo "$GH_REPO" --clobber
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            gh release create "$TAG" release-artifacts/* \
+              --repo "$GH_REPO" \
+              --verify-tag \
+              --title "${TAG} — Self-Contained Standalone Executables" \
+              --notes "$NOTES"
           else
             gh release create "$TAG" release-artifacts/* \
               --repo "$GH_REPO" \
               --target "$TARGET_SHA" \
               --title "${TAG} — Self-Contained Standalone Executables" \
-              --notes "Self-contained standalone executables bundling Python, PySide6 (Qt6), yt-dlp, and GPL-3.0 FFmpeg/ffprobe. No Python or external tools required. Linux x64 built against Ubuntu 22.04 (glibc 2.35+). See attached THIRD_PARTY_NOTICES.txt, GPL-3.0.txt, LGPL-3.0.txt, and LICENSE (also viewable inside the app via About / Licenses)."
+              --notes "$NOTES"
           fi
