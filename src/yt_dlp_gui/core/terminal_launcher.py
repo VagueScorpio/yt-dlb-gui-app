@@ -23,6 +23,15 @@ LINUX_TERMINAL_ORDER = (
     "alacritty",
     "x-terminal-emulator",
 )
+_LINUX_TERMINAL_PREFIX: dict[str, tuple[str, ...]] = {
+    "gnome-terminal": ("--wait", "--"),
+    "konsole": ("--nofork", "-e"),
+    "kitty": ("--",),
+}
+_LINUX_TERMINAL_STRING_E: dict[str, str] = {
+    "xfce4-terminal": "--disable-server",
+    "mate-terminal": "--disable-factory",
+}
 
 _CMD_META_CHARS = set(' \t"&|<>^()!;=,%')
 
@@ -70,6 +79,18 @@ def build_linux_bash_wrapper(cmd_args: list[str]) -> str:
     )
 
 
+def _find_first_executable(
+    names: tuple[str, ...],
+    which_fn: Callable[[str], str | None] | None = None,
+) -> tuple[str, str] | None:
+    resolver = which_fn or shutil.which
+    for name in names:
+        resolved = resolver(name)
+        if resolved:
+            return name, resolved
+    return None
+
+
 def detect_linux_terminal(
     which_fn: Callable[[str], str | None] | None = None,
 ) -> tuple[str, str] | None:
@@ -77,12 +98,7 @@ def detect_linux_terminal(
 
     Returns (terminal_name, resolved_binary_path) or None.
     """
-    resolver = which_fn or shutil.which
-    for name in LINUX_TERMINAL_ORDER:
-        resolved = resolver(name)
-        if resolved:
-            return name, resolved
-    return None
+    return _find_first_executable(LINUX_TERMINAL_ORDER, which_fn)
 
 
 def build_linux_terminal_argv(
@@ -93,21 +109,10 @@ def build_linux_terminal_argv(
     """Construct the exact invocation argv for a given Linux terminal emulator."""
     exe = terminal_path or terminal_name
     script = build_linux_bash_wrapper(cmd_args)
-
-    if terminal_name == "gnome-terminal":
-        return [exe, "--wait", "--", "bash", "-c", script]
-    if terminal_name == "xfce4-terminal":
-        return [exe, "--disable-server", "-e", f"bash -c {shlex.quote(script)}"]
-    if terminal_name == "mate-terminal":
-        return [exe, "--disable-factory", "-e", f"bash -c {shlex.quote(script)}"]
-    if terminal_name == "konsole":
-        return [exe, "--nofork", "-e", "bash", "-c", script]
-    if terminal_name == "kitty":
-        return [exe, "--", "bash", "-c", script]
-    if terminal_name == "alacritty":
-        return [exe, "-e", "bash", "-c", script]
-    # Default / x-terminal-emulator
-    return [exe, "-e", "bash", "-c", script]
+    if terminal_name in _LINUX_TERMINAL_STRING_E:
+        return [exe, _LINUX_TERMINAL_STRING_E[terminal_name], "-e", f"bash -c {shlex.quote(script)}"]
+    prefix = _LINUX_TERMINAL_PREFIX.get(terminal_name, ("-e",))
+    return [exe, *prefix, "bash", "-c", script]
 
 
 def quote_windows_cmd_arg(arg: str) -> str:
@@ -207,15 +212,9 @@ def prepare_external_terminal_command(
     resolver = which_fn or shutil.which
 
     if plat.startswith("win"):
-        ps_name = ""
-        ps_path: str | None = None
-        for candidate_name in ("pwsh.exe", "powershell.exe", "powershell"):
-            resolved = resolver(candidate_name)
-            if resolved:
-                ps_name = candidate_name
-                ps_path = resolved
-                break
-        if ps_path:
+        ps_match = _find_first_executable(("pwsh.exe", "powershell.exe", "powershell"), resolver)
+        if ps_match:
+            ps_name, ps_path = ps_match
             script_content = build_windows_powershell_script(cmd_args)
             temp_path = _write_temp_script(script_content, ".ps1")
             return TerminalCommandSpec(
