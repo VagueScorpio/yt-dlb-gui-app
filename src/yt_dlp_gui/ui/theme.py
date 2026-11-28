@@ -31,7 +31,7 @@ QMenu {{
 
 QMenu::item:selected {{
     background-color: {selection_bg};
-    color: {selection_fg};
+    color: #ffffff;
     border-radius: 4px;
 }}
 
@@ -114,7 +114,7 @@ QLineEdit, QPlainTextEdit, QComboBox, QSpinBox {{
     border-radius: 7px;
     padding: 6px 10px;
     selection-background-color: {selection_bg};
-    selection-color: {selection_fg};
+    selection-color: #ffffff;
 }}
 
 QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus {{
@@ -150,7 +150,7 @@ QComboBox QAbstractItemView {{
     color: {fg};
     border: 1px solid {border_strong};
     selection-background-color: {selection_bg};
-    selection-color: {selection_fg};
+    selection-color: #ffffff;
     outline: 0;
 }}
 
@@ -300,7 +300,7 @@ QTableWidget {{
     border: 1px solid {border};
     border-radius: 8px;
     selection-background-color: {table_sel_bg};
-    selection-color: {table_sel_fg};
+    selection-color: {title_fg};
 }}
 
 QHeaderView::section {{
@@ -313,44 +313,35 @@ QHeaderView::section {{
     font-size: 12px;
 }}
 
-QLabel[badge="ok"] {{
-    background-color: {badge_ok_bg};
-    color: {badge_ok_fg};
-    border: 1px solid {badge_ok_border};
+QLabel[badge="ok"], QLabel[badge="warn"], QLabel[badge="err"], QLabel[badge="pending"] {{
     border-radius: 11px;
     padding: 3px 10px;
     font-size: 12px;
     font-weight: 600;
+}}
+
+QLabel[badge="ok"] {{
+    background-color: {badge_ok_bg};
+    color: {badge_ok_fg};
+    border: 1px solid {badge_ok_border};
 }}
 
 QLabel[badge="warn"] {{
     background-color: {badge_warn_bg};
     color: {badge_warn_fg};
     border: 1px solid {badge_warn_border};
-    border-radius: 11px;
-    padding: 3px 10px;
-    font-size: 12px;
-    font-weight: 600;
 }}
 
 QLabel[badge="err"] {{
     background-color: {badge_err_bg};
     color: {badge_err_fg};
     border: 1px solid {badge_err_border};
-    border-radius: 11px;
-    padding: 3px 10px;
-    font-size: 12px;
-    font-weight: 600;
 }}
 
 QLabel[badge="pending"] {{
     background-color: {badge_pending_bg};
     color: {badge_pending_fg};
     border: 1px solid {badge_pending_border};
-    border-radius: 11px;
-    padding: 3px 10px;
-    font-size: 12px;
-    font-weight: 600;
 }}
 
 QScrollBar:vertical {{
@@ -395,7 +386,6 @@ _DARK_PALETTE = {
     "disabled_fg": "#646c7d",
     "disabled_border": "#262a35",
     "selection_bg": "#3558b5",
-    "selection_fg": "#ffffff",
     "preview_bg": "#0f1117",
     "preview_fg": "#a8d1ff",
     "preview_border": "#2b3344",
@@ -433,7 +423,6 @@ _DARK_PALETTE = {
     "table_alt_bg": "#171a22",
     "table_grid": "#262b36",
     "table_sel_bg": "#273c66",
-    "table_sel_fg": "#f4f6fa",
     "table_header_bg": "#1c1f26",
     "badge_ok_bg": "#153324",
     "badge_ok_fg": "#6be09b",
@@ -470,7 +459,6 @@ _LIGHT_PALETTE = {
     "disabled_fg": "#8a94a6",
     "disabled_border": "#dce2ec",
     "selection_bg": "#2563eb",
-    "selection_fg": "#ffffff",
     "preview_bg": "#f6f8fc",
     "preview_fg": "#1d4ed8",
     "preview_border": "#cfd8ea",
@@ -508,7 +496,6 @@ _LIGHT_PALETTE = {
     "table_alt_bg": "#f8fafd",
     "table_grid": "#e3e8f0",
     "table_sel_bg": "#dbeafe",
-    "table_sel_fg": "#111827",
     "table_header_bg": "#f1f4f9",
     "badge_ok_bg": "#dcfce7",
     "badge_ok_fg": "#166534",
